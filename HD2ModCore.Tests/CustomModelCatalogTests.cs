@@ -165,4 +165,45 @@ public sealed class CustomModelCatalogTests : IDisposable
 		var single = Assert.Single(merged);
 		Assert.Equal([0x1111ul, 0x2222ul], single.Parts.Select(part => part.UnitAssetKey.FileId));
 	}
+
+	[Fact]
+	public void SelectSources_AfterMergingChildSharedUnits_KeepsExclusiveArmorWithSharedChildParts()
+	{
+		static EquipmentUnitPart Part(ulong fileId, UnitMeshPartKind kind)
+			=> new(
+				new AssetKey(PatchUnitMeshReader.UnitTypeId, fileId),
+				0,
+				1,
+				kind,
+				UnitMeshPartLayer.Armor,
+				UnitMeshBodyVariant.Any,
+				kind.ToString(),
+				100,
+				[]);
+
+		// 主包含 CE-07 独占件（0x1001）；子选项（如 IAS 衣服/鞋子）只含 CE-07 与 CM-21 共用件（0x2002）。
+		var hostCe07 = new EquipmentUnitCatalogEntry("ffcad1f7ff9888d7", "Armor", "CE-07", [Part(0x1001, UnitMeshPartKind.LeftArm)]);
+		var childCe07 = new EquipmentUnitCatalogEntry("ffcad1f7ff9888d7", "Armor", "CE-07", [Part(0x2002, UnitMeshPartKind.Torso)]);
+		var childCm21 = new EquipmentUnitCatalogEntry("41203170aae394c0", "Armor", "CM-21", [Part(0x2002, UnitMeshPartKind.Torso)]);
+
+		var ownership = new AssetArchiveMatch[]
+		{
+			new(
+				new AssetKey(PatchUnitMeshReader.UnitTypeId, 0x1001),
+				[new("ffcad1f7ff9888d7", "Armor", "CE-07")]),
+			new(
+				new AssetKey(PatchUnitMeshReader.UnitTypeId, 0x2002),
+				[
+					new("ffcad1f7ff9888d7", "Armor", "CE-07"),
+					new("41203170aae394c0", "Armor", "CM-21"),
+				]),
+		};
+
+		var merged = CustomModelConversionService.MergeCatalogEntries([hostCe07, childCe07, childCm21]);
+		var selected = CustomModelConversionService.SelectSources(merged, ownership);
+
+		var single = Assert.Single(selected);
+		Assert.Equal("ffcad1f7ff9888d7", single.ArchiveId);
+		Assert.Equal([0x1001ul, 0x2002ul], single.Parts.Select(part => part.UnitAssetKey.FileId));
+	}
 }

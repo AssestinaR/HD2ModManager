@@ -116,7 +116,9 @@ public static class Legacy2SectionalConverter
 		if (plan.Unit is not { Selections.Count: > 0 } unitGroup)
 			return Legacy2SectionalOutcome.Failed("来源里没有白名单内的 unit，无法产出 sectional 产物。", notes);
 
-		var archiveHex = ArchiveHexOf(unitGroup.Selections[0].SourcePatch);
+		// 自定义素体分配的是私有 unit id，必须落在全局常驻归档（9ba626afa44a3aa3）上；
+		// 若沿用来源 patch 的归档名（如 IAS 转换包的头盔归档 fdd3d3e677e5a3f4），映射到其他护甲时游戏不会加载该归档。
+		var archiveHex = LuaAddonPatchBuilder.ArchiveId;
 		var stagingRoot = Path.Combine(Path.GetTempPath(), "hd2modmanager-legacy2sectional", Guid.NewGuid().ToString("N"));
 		var workRoot = Path.Combine(stagingRoot, "work");
 		var producedRoot = Path.Combine(stagingRoot, "produced");
@@ -501,16 +503,6 @@ public static class Legacy2SectionalConverter
 		}
 
 		return scanned;
-	}
-
-	/// <summary>从 <c>&lt;archive&gt;.patch_N</c> 里取 archive（16 位十六进制）。</summary>
-	private static string ArchiveHexOf(string patchPath)
-	{
-		var name = Path.GetFileName(patchPath);
-		var marker = name.LastIndexOf(".patch_", StringComparison.OrdinalIgnoreCase);
-		if (marker <= 0) return name;
-		var archive = name[..marker];
-		return ulong.TryParse(archive, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out _) ? archive : name;
 	}
 
 	private static void MoveAs(string source, string destination)

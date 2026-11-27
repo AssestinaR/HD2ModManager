@@ -1,3 +1,4 @@
+using HD2ModCore.Decoration;
 using HD2ModCore.Infrastructure;
 
 namespace HD2ModCore.Tests;
@@ -114,5 +115,32 @@ public sealed class ModNodePayloadLayoutTests : IDisposable
 		Assert.Equal(HD2ModAdaptation.PatchReconstruction.ModContentLayerNames.Sectional, ModNodePayloadLayout.VpkPatchDirectoryName);
 		Assert.Equal(HD2ModAdaptation.PatchReconstruction.ModContentLayerNames.LegacySectional, ModNodePayloadLayout.LegacyVpkPatchDirectoryName);
 		Assert.Equal(HD2ModAdaptation.PatchReconstruction.ModContentLayerNames.Overwrite, ModNodePayloadLayout.OverwriteDirectoryName);
+	}
+
+	[Fact]
+	public void EnumerateEffectiveFilesByName_ManagedOverwriteExcludesDifferentArchiveRootSourcePatches()
+	{
+		var node = Path.Combine(_root, "managed-sectional");
+		var sectional = Path.Combine(node, ModNodePayloadLayout.VpkPatchDirectoryName);
+		var overwrite = ModNodePayloadLayout.GetOverwriteDirectory(node);
+		Directory.CreateDirectory(sectional);
+		Directory.CreateDirectory(overwrite);
+
+		var validTocHeader = BitConverter.GetBytes(4026531857u);
+		File.WriteAllBytes(Path.Combine(node, "ffcad1f7ff9888d7.patch_0"), validTocHeader);
+		File.WriteAllBytes(Path.Combine(node, "ffcad1f7ff9888d7.patch_0.gpu_resources"), [1, 2, 3]);
+		File.WriteAllText(Path.Combine(node, "wardrobe.json"), "{}");
+		File.WriteAllBytes(Path.Combine(sectional, "9ba626afa44a3aa3.patch_0"), validTocHeader);
+		File.WriteAllBytes(Path.Combine(overwrite, "9ba626afa44a3aa3.patch_0"), validTocHeader);
+		File.WriteAllBytes(Path.Combine(overwrite, "9ba626afa44a3aa3.patch_0.gpu_resources"), [4, 5, 6]);
+		File.WriteAllText(Path.Combine(overwrite, ManagedOverwriteMarkers.VpkRekey), "vpk-rekey");
+
+		var effective = ModNodePayloadLayout.EnumerateEffectiveFilesByName(node);
+
+		Assert.True(effective.ContainsKey("9ba626afa44a3aa3.patch_0"));
+		Assert.True(effective.ContainsKey("9ba626afa44a3aa3.patch_0.gpu_resources"));
+		Assert.True(effective.ContainsKey("wardrobe.json"));
+		Assert.False(effective.ContainsKey("ffcad1f7ff9888d7.patch_0"));
+		Assert.False(effective.ContainsKey("ffcad1f7ff9888d7.patch_0.gpu_resources"));
 	}
 }

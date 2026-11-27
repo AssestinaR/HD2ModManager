@@ -157,6 +157,36 @@ public static class ModNodePayloadLayout
 		if (!Directory.Exists(overwrite))
 			return selected;
 
+		// 管理器物化过的 Overwrite 独占全部 patch 层（与 ModDeployableFiles.Resolve 对齐）：
+		// 根目录里保留的不同归档来源备份（如 IAS 转换包的原护甲/头盔 patch）不得再混入生效集。
+		if (ManagedOverwriteDirectory.IsManaged(overwrite))
+		{
+			var managedBase = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var path in EnumerateFiles(overwrite))
+			{
+				var name = Path.GetFileName(path);
+				if (IsSidecarName(name) || !IsPatchToc(path)) continue;
+				managedBase[name] = path;
+			}
+
+			if (managedBase.Count > 0)
+			{
+				foreach (var key in selected.Keys.Where(IsPatchFileOrSidecarName).ToArray())
+					selected.Remove(key);
+				foreach (var (name, path) in managedBase)
+					selected[name] = path;
+				foreach (var path in EnumerateFiles(overwrite))
+				{
+					var name = Path.GetFileName(path);
+					if (!IsSidecarName(name)) continue;
+					var baseName = name[..name.LastIndexOf('.')];
+					if (managedBase.ContainsKey(baseName))
+						selected[name] = path;
+				}
+				return selected;
+			}
+		}
+
 		// ① 先定 base：必须是一份能读的 patch TOC 才顶替。
 		var accepted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		foreach (var path in EnumerateFiles(overwrite))
@@ -187,6 +217,9 @@ public static class ModNodePayloadLayout
 	private static bool IsSidecarName(string name)
 		=> name.EndsWith(".stream", StringComparison.OrdinalIgnoreCase)
 			|| name.EndsWith(".gpu_resources", StringComparison.OrdinalIgnoreCase);
+
+	private static bool IsPatchFileOrSidecarName(string name)
+		=> name.Contains(".patch_", StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// 这个文件是不是一份 patch TOC（首 4 字节是固定魔数）。

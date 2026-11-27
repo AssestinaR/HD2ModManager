@@ -17,13 +17,23 @@ public sealed record CustomModelConversionResult(RuntimeArmorRegistryModel Model
 /// <summary>Converts visible source Units through the existing direct-reuse writer, never editing the source Mod.</summary>
 public sealed class CustomModelConversionService(StoragePaths paths, IModInformationReader reader)
 {
-	public async Task<IReadOnlyList<EquipmentUnitCatalogEntry>> InspectAsync(ModEquipmentSourceFacts facts, CancellationToken token = default)
+	public Task<IReadOnlyList<EquipmentUnitCatalogEntry>> InspectAsync(ModEquipmentSourceFacts facts, CancellationToken token = default)
+		=> InspectAsync([facts], token);
+
+	public async Task<IReadOnlyList<EquipmentUnitCatalogEntry>> InspectAsync(
+		IReadOnlyList<ModEquipmentSourceFacts> factsList, CancellationToken token = default)
 	{
-		var keys = facts.PreparedEntries.Values.SelectMany(entries => entries)
+		ArgumentNullException.ThrowIfNull(factsList);
+		if (factsList.Count == 0) return [];
+		var keys = factsList
+			.SelectMany(facts => facts.PreparedEntries.Values)
+			.SelectMany(entries => entries)
 			.Where(entry => entry.AssetKey.TypeId == PatchUnitMeshReader.UnitTypeId)
-			.Select(entry => new AssetKey(entry.AssetKey.TypeId, entry.AssetKey.FileId)).ToHashSet();
+			.Select(entry => new AssetKey(entry.AssetKey.TypeId, entry.AssetKey.FileId))
+			.ToHashSet();
 		var ownership = await CoreServices.CreateAssetArchiveIndexService(paths).FindAssetArchivesAsync(keys, token);
-		return SelectSources(facts.SourceCandidates, ownership);
+		var merged = MergeCatalogEntries(factsList.SelectMany(facts => facts.SourceCandidates));
+		return SelectSources(merged, ownership);
 	}
 
 	public static IReadOnlyList<EquipmentUnitCatalogEntry> SelectSources(
