@@ -1995,9 +1995,22 @@ public sealed class SourceMaterialConverter
 
 	/// <summary>把一个源材质转成 HD2 材质 + 它的贴图。</summary>
 	/// <param name="materialName">源材质的裸名（MDL 材质表里那个）。</param>
-	public MaterialSynthesisResult Convert(string materialName)
+	/// <param name="identityName">
+	/// 这个材质**对外叫什么**。给 <c>null</c> = 与 <paramref name="materialName"/> 相同（历史行为）。
+	/// <para>
+	/// <b>用途：把一套材质预设"折回槽位的名字"。</b>skin family 表里第 f 族在某个槽位上写的是
+	/// <c>typewhite</c> 这样的专属材质名，而 Unit 引用的是槽位名 <c>type</c>。要让"换 patch 就换外观"
+	/// 成立，就得用 <c>typewhite</c> 的**内容**造一个名叫 <c>type</c> 的材质 —— 材质 id 由名字派生，
+	/// 名字不变 id 才不变，Unit 与运行时才不用动。
+	/// </para>
+	/// <para>
+	/// ⚠️ 只换身份、不换贴图名：贴图 id 由 basename 派生（见 <see cref="Hd2AssetId.Texture"/>），
+	/// 连贴图名一起改会让各预设的贴图互相覆盖。
+	/// </para>
+	/// </param>
+	public MaterialSynthesisResult Convert(string materialName, string? identityName = null)
 	{
-		var outcome = TryLoad(materialName, out var loaded, out var failure);
+		var outcome = TryLoad(materialName, out var loaded, out var failure, identityName);
 		if (outcome == LoadOutcome.Skipped)
 			return MaterialSynthesisResult.Skipped(failure);
 		if (outcome == LoadOutcome.Failed)
@@ -2256,7 +2269,15 @@ public sealed class SourceMaterialConverter
 		Failed = 2,
 	}
 
-	private LoadOutcome TryLoad(string materialName, out LoadedMaterial loaded, out string reason)
+	/// <param name="identityName">
+	/// 覆盖身份串里的材质名（见 <see cref="Convert"/>）。<c>null</c> = 用 <paramref name="materialName"/> 的裸名。
+	/// 诊断文字、贴图名、模板仍然取自**源材质**，只有 id 认这个名字。
+	/// </param>
+	private LoadOutcome TryLoad(
+		string materialName,
+		out LoadedMaterial loaded,
+		out string reason,
+		string? identityName = null)
 	{
 		loaded = default!;
 		if (string.IsNullOrWhiteSpace(materialName))
@@ -3267,7 +3288,10 @@ public sealed class SourceMaterialConverter
 			// 而同一个名字就是**同一个槽**——变体之间的底色/matcap 差异正是我们要折叠掉的东西。
 			//
 			// 代价：材质条目略多（不再按底色去重）。贴图仍然按 basename 共享，包不会明显变大。
-			stem,
+			//
+			// `identityName` 非空时用它：材质预设要把变体材质"折回槽位的名字"
+			// （见 Convert 的参数说明），那是唯一能让 id 保持不变的写法。
+			identityName ?? stem,
 			emissionTexture: null,
 			useAlphaClip: false,
 			matcapTexture: null);

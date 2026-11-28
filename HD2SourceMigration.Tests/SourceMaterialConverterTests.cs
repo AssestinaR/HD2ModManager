@@ -494,4 +494,50 @@ public sealed class SourceMaterialConverterTests
 	/// —— 后者是 0..255 的全量程。
 	/// </summary>
 	private const int AlphaEndpointTolerance = 8;
+
+	/// <summary>
+	/// 换身份名：**只换材质 id，不动贴图**。
+	/// <para>
+	/// 这是材质预设的全部立足点：skin family 表里第 f 族在某个槽位上写的是 <c>typewhite</c>，
+	/// 而 Unit 引用的是槽位名 <c>type</c>。只有"用 <c>typewhite</c> 的内容造一个名叫 <c>type</c>
+	/// 的材质"，id 才不变、Unit 与运行时才不用动，而换 patch 就换外观。
+	/// </para>
+	/// <para>
+	/// 贴图 id 必须逐位相同：它由 basename 派生（<see cref="Hd2AssetId.Texture"/>），
+	/// 连贴图名一起改会让各预设的贴图互相覆盖 —— 那种错在包里看不出来，只在游戏里串色。
+	/// </para>
+	/// </summary>
+	[Fact]
+	public void ConvertWithAnIdentityName_KeepsTheTexturesButChangesOnlyTheMaterialId()
+	{
+		var fixture = OpenFixture(includeAddons: true);
+		if (fixture is null)
+			return;
+
+		var result = ConvertFirst(fixture, out var used);
+		if (result?.Material is null)
+			return;
+
+		const string Identity = "preset_probe_slot";
+		var aliased = fixture.Converter.Convert(used, identityName: Identity);
+		Assert.True(aliased.IsValid, string.Join("；", aliased.Diagnostics));
+		Assert.NotNull(aliased.Material);
+
+		// 身份名算出来的就是另一个 id —— 而且就是 DeriveMaterialId 那个值（可复现、可对拍）。
+		Assert.NotEqual(result.Material.Id, aliased.Material!.Id);
+		Assert.Equal(fixture.Converter.DeriveMaterialId(Identity), aliased.Material.Id);
+
+		// 模板与底色来源仍然来自**源材质**，不是那个名字。
+		Assert.Equal(result.Material.TemplateName, aliased.Material.TemplateName);
+		Assert.Equal(result.Material.BaseTexture, aliased.Material.BaseTexture);
+
+		// 贴图 id 逐位相同。
+		Assert.Equal(
+			result.Textures.Select(texture => texture.Id).Order().ToArray(),
+			aliased.Textures.Select(texture => texture.Id).Order().ToArray());
+
+		// 同一个身份名再算一次 = 同一个 id（重转同一份包不该变出新材质）。
+		var again = fixture.Converter.Convert(used, identityName: Identity);
+		Assert.Equal(aliased.Material.Id, again.Material!.Id);
+	}
 }
