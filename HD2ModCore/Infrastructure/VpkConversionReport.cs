@@ -303,7 +303,7 @@ public sealed record VpkConversionReport(
 				ReadEmittedIds(patch, "materialDetails", "material"),
 				ReadEmittedIds(patch, "textureDetails", "texture"),
 				ReadStringList(patch, "materialPatches"),
-				ReadStringList(patch, "materialPresetNames")));
+				ReadAlignedStrings(patch, "materialPresetNames")));
 		}
 
 		return items;
@@ -348,6 +348,27 @@ public sealed record VpkConversionReport(
 			ReadString(conversion, "cutout"),
 			ReadDouble(conversion, "albedoFactor"),
 			ReadBool(conversion, "normalFlipY"));
+	}
+
+	/// <summary>
+	/// 读一个**按下标对齐**的字符串数组：空串保留占位，缺项填空串。
+	/// <para>
+	/// ⚠️ 不能复用 <see cref="ReadStringList"/> —— 那个会**丢掉空串**。`materialPresetNames`
+	/// 与 `materialPatches` 是逐位对应的，第 0 个（基底）的名字天然是空串；丢掉它之后
+	/// 所有名字整体错位一格（实测 2026-11-28：「衣服颜色 2」跑到了第 1 个变体上，
+	/// 用户看到的就是"名字全错位"）。
+	/// </para>
+	/// </summary>
+	private static IReadOnlyList<string>? ReadAlignedStrings(JsonElement element, string name)
+	{
+		if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Array)
+			return null;
+
+		var items = new List<string>();
+		foreach (var item in value.EnumerateArray())
+			items.Add(item.ValueKind == JsonValueKind.String ? item.GetString() ?? string.Empty : string.Empty);
+
+		return items.Count == 0 ? null : items;
 	}
 
 	/// <summary>读一个字符串数组字段；缺失 / 类型不对 / 全是空串时返回 <c>null</c>（= 旧产物没有这个字段）。</summary>

@@ -85,18 +85,69 @@ public static class MaterialPresetPlan
 		if (slots.Count == 0)
 			return [];
 
-		var presets = new List<MaterialPreset>(model.SkinFamilies.Count);
+		var baseline = model.SkinFamilies[0].Materials;
+
+		// ① 每个族在**哪几个槽位**上换了东西（与默认族不同）。
+		var changedByFamily = new Dictionary<int, List<int>>(model.SkinFamilies.Count);
 		foreach (var family in model.SkinFamilies)
 		{
-			var entries = new List<MaterialPresetSlot>(slots.Count);
+			var changed = new List<int>();
 			foreach (var slot in slots)
+			{
+				var source = slot < family.Materials.Count ? family.Materials[slot] : string.Empty;
+				if (string.IsNullOrWhiteSpace(source))
+					continue;
+				var origin = slot < baseline.Count ? baseline[slot] : string.Empty;
+				if (!string.Equals(source, origin, StringComparison.OrdinalIgnoreCase))
+					changed.Add(slot);
+			}
+
+			changedByFamily[family.Index] = changed;
+		}
+
+		// ② **轴**：作者用 `neko_material_group` 声明的一条独立预设轴（衣服颜色 / 头发颜色…）。
+		// 没有声明的包，所有族算同一条轴 —— 它们互相之间就是"整套配色"的候选。
+		//
+		// 轴是这里最关键的概念：一个变体 patch 必须覆盖**整条轴换过的槽**，而不是只有自己改的那几个。
+		//   · 同轴两个选项同时启用 ⇒ 后部署那个把整条轴盖干净（不会残留前一个的半套）；
+		//   · 不同轴 ⇒ 槽位天然不重叠，可以叠加（用户明确说过"不必做成互斥"）。
+		// 反例（2026-11-28 的实现）：每个变体都写满全部槽位，于是"衣服1 + 头发1"里后者的
+		// 衣服槽是默认值，把前者盖回去了 —— 跨轴一叠加就散架。
+		var axisSlots = new Dictionary<string, SortedSet<int>>(StringComparer.OrdinalIgnoreCase);
+		foreach (var family in model.SkinFamilies)
+		{
+			var axis = model.MaterialGroupOf(family.Index)?.Name ?? string.Empty;
+			if (!axisSlots.TryGetValue(axis, out var set))
+				axisSlots[axis] = set = [];
+			foreach (var slot in changedByFamily[family.Index])
+				set.Add(slot);
+		}
+
+		var presets = new List<MaterialPreset>(model.SkinFamilies.Count);
+		var defaultFamily = model.SkinFamilies[0].Index;
+		foreach (var family in model.SkinFamilies)
+		{
+			var group = model.MaterialGroupOf(family.Index);
+
+			// **默认族（第 0 族）覆盖全部槽位** —— 它就是"所有东西的默认值"，
+			// 也是别的选项不覆盖时唯一的兜底。它通常不属于任何轴（作者的轴从 1 族起），
+			// 若也按轴过滤，基底会变成 0 个材质，整个模型就没有默认材质了。
+			var coverage = family.Index == defaultFamily
+				? new SortedSet<int>(slots)
+				: axisSlots[group?.Name ?? string.Empty];
+
+			var entries = new List<MaterialPresetSlot>(coverage.Count);
+			foreach (var slot in coverage)
 			{
 				var slotMaterial = model.MaterialPaths[slot];
 				if (string.IsNullOrWhiteSpace(slotMaterial))
 					continue;
 
 				var source = slot < family.Materials.Count ? family.Materials[slot] : string.Empty;
-				// 这一族在这个槽位没有材质 ⇒ 保持默认族那一份，不凭空造一个空引用。
+				// 这一族在这个槽位没换（或没材质）⇒ 写回默认族那一份。
+				// **这不是多余**：同轴的兄弟选项可能换过这个槽，不写回就会留下别人的半套。
+				if (string.IsNullOrWhiteSpace(source))
+					source = slot < baseline.Count ? baseline[slot] : slotMaterial;
 				if (string.IsNullOrWhiteSpace(source))
 					source = slotMaterial;
 
@@ -106,7 +157,6 @@ public static class MaterialPresetPlan
 			// 名字优先取**作者自己写的**分组名（mdl 的 neko_material_group）——
 			// 那是游戏里 L4N 菜单显示的东西，也是唯一"原作者认可"的称呼。
 			// 没有分组时才退回包内目录名（实测 L4N 三份包：blue / orange / white）。
-			var group = model.MaterialGroupOf(family.Index);
 			var name = group is null
 				? DeriveName(entries, sourcePathOf)
 				: group.Count == 1
@@ -116,7 +166,13 @@ public static class MaterialPresetPlan
 			presets.Add(new MaterialPreset(family.Index, name, entries) { Group = group?.Name });
 		}
 
-		return DropAmbiguousNames(presets);
+		// **与默认配色一模一样的族不算"一个选项"**：实测恋星milfy 的第 9 族一个槽都没换，
+		// 把它列出来只会让人以为选错了（点下去画面毫无变化）。第 0 族永远保留 —— 它是基底。
+		var meaningful = presets
+			.Where(preset => preset.Index == presets[0].Index || preset.ChangedSlots.Any())
+			.ToList();
+
+		return DropAmbiguousNames(meaningful.Count == 0 ? presets : meaningful);
 	}
 
 	/// <summary>

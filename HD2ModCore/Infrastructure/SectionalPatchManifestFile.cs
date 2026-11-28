@@ -142,10 +142,24 @@ public static class SectionalPatchManifestFile
 				: previous.Patches
 					.Where(entry => string.Equals(entry.SourceName, sourceName, StringComparison.OrdinalIgnoreCase))
 					.ToArray();
-			var carried = sameSource.FirstOrDefault(entry => entry.PatchIndex == patchIndex)
-				?? (sameSource.Length == 1 ? sameSource[0] : null)
-				?? sameSource.FirstOrDefault(entry => entry.Role == role)
-				?? previous?.Patches.FirstOrDefault(entry => entry.PatchIndex == patchIndex);
+
+			// ⚠️ **来源的材质 patch 数量变了，就一个字段都不继承。**
+			//
+			// 实测 2026-11-28：一个材质包从"1 份材质 patch"变成"1 份基底 + 9 份预设"之后，
+			// 按序号继承把旧那行的名字（"模型内置材质"）接到了新的第 1 份上，于是 10 行全叫
+			// 模型内置材质 —— 用户看到的就是这个。序号在两种形状之间**没有对应关系**，
+			// 硬按序号认领等于把名字接到别的 patch 上，比丢掉名字更糟。
+			var previousMaterialPatches = sameSource.Count(entry => entry.Role == SectionalPatchRole.Material);
+			var shapeChanged = matched is { MatchedMaterial: true }
+				&& previous is not null
+				&& previousMaterialPatches != matched.Patch.MaterialPatchCount;
+
+			var carried = shapeChanged
+				? null
+				: sameSource.FirstOrDefault(entry => entry.PatchIndex == patchIndex)
+					?? (sameSource.Length == 1 ? sameSource[0] : null)
+					?? sameSource.FirstOrDefault(entry => entry.Role == role)
+					?? previous?.Patches.FirstOrDefault(entry => entry.PatchIndex == patchIndex);
 			entries.Add(new SectionalPatchGroupEntry(
 				patchIndex,
 				archiveHex16,
@@ -160,7 +174,9 @@ public static class SectionalPatchManifestFile
 				// 报告只给"这个来源一共出了多少"，不给"这一份 patch 有多少"。材质预设的变体
 				// 若照抄整批的数字（实测一份材质包 68 个材质），那 4 行会各说"68 个材质" —— 是在骗人。
 				// 所以变体一律留空：不知道就说不知道。
-				UnitCount: Known(matched) ? matched!.Patch.UnitCount : null,
+				// 同一个来源出了 unit + 材质两份时同理：unit 行不该带"1 个材质"，
+				// 材质行也不该带"7 个 unit"（实测 2026-11-28 的 milfy 就是那样）。
+				UnitCount: matched is { MatchedUnit: true } ? matched.Patch.UnitCount : null,
 				MaterialCount: Known(matched) ? matched!.Patch.MaterialCount : null,
 				TextureCount: Known(matched) ? matched!.Patch.TextureCount : null,
 				// 用户写的那几项跨重建保留：它们是用户输入，不该因为重转一次就没了。
@@ -377,10 +393,16 @@ public static class SectionalPatchManifestFile
 	}
 
 	/// <summary>
-	/// 这个 patch 的统计数字可不可信：命中报告、且不是"材质预设里没有数字的那几份变体"。
+	/// 这个 patch 的材质/贴图数字可不可信。
+	/// <para>
+	/// 报告给的是**整个来源**的合计（实测一份材质包 100 个材质/37 张贴图）。来源只出一份材质 patch 时
+	/// 那就是它的数字；出了多份（材质预设）时谁也摊不到 —— 把它写到基底那行会变成"默认配色 90 个材质"，
+	/// 而那个 patch 里其实只有 10 个。不知道就说不知道。
+	/// </para>
 	/// </summary>
 	private static bool Known(MatchResult? matched)
-		=> matched is not null && (!matched.MatchedMaterial || matched.IsPrimaryMaterial);
+		=> matched is not null
+			&& (!matched.MatchedMaterial || (matched.IsPrimaryMaterial && matched.Patch.MaterialPatchCount <= 1));
 
 	/// <summary>
 	/// 材质选项的默认名字：**模型自己那次转换**产出的材质叫「模型内置材质」，

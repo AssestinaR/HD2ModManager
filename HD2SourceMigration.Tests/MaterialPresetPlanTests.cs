@@ -87,12 +87,12 @@ public sealed class MaterialPresetPlanTests
 	}
 
 	[Fact]
-	public void Describe_KeepsTheFillerSlotsUnchangedWhenNoGeometryIsGiven()
+	public void Describe_CoversEverySlotTheAxisTouches_SoSiblingOptionsOverwriteCleanly()
 	{
-		// 不筛槽位时填充位也在表里；它们与默认族相同，所以"换内容"的个数只算真正换掉的。
+		// 不筛槽位时，覆盖范围是"这条轴换过的槽"，不是全部槽位、也不只是本族换的那几个。
 		var presets = MaterialPresetPlan.Describe(TwoFamilies());
 
-		Assert.Equal(4, presets[1].Slots.Count);
+		Assert.Equal([0, 1], presets[1].Slots.Select(slot => slot.Slot));
 		Assert.Equal([0, 1], presets[1].ChangedSlots.Select(slot => slot.Slot));
 	}
 
@@ -106,17 +106,74 @@ public sealed class MaterialPresetPlanTests
 	}
 
 	[Fact]
-	public void Describe_FallsBackToTheSlotMaterialWhenAFamilyLeavesASlotAlone()
+	public void Describe_WritesTheDefaultMaterialBackForSlotsTheAxisChangedButThisFamilyDidNot()
 	{
-		// 实测 juxue 的 family 1 有槽位保持默认族不变 —— 那不是"空材质"，是"这一族这块没换"。
-		var model = Model(["face", "body", "faceAlt"], [["face", "body", "faceAlt"], ["faceAlt", string.Empty, "faceAlt"]]);
+		// **回写条目不是多余的**：同轴的兄弟选项换过这个槽，本族不写回就会留下别人的半套。
+		// 实测樱羽艾玛：white 不换 `TAC 3`，但 blue 换过 —— 选 white 时那一格必须是 origin 的。
+		var model = Model(
+			["face", "body", "hair"],
+			[
+				["face", "body", "hair"],
+				["faceBlue", "body", "hair"],
+				["face", "body", "hairWhite"],
+			]);
 
-		var presets = MaterialPresetPlan.Describe(model, usedSlots: [0, 1]);
+		var presets = MaterialPresetPlan.Describe(model);
 
-		Assert.Equal("faceAlt", presets[1].Slots[0].SourceMaterial);
-		Assert.True(presets[1].Slots[0].IsChanged);
-		Assert.Equal("body", presets[1].Slots[1].SourceMaterial);
+		// 一条轴 ⇒ 两条变体都覆盖 {0, 2}。
+		Assert.Equal([0, 2], presets[1].Slots.Select(slot => slot.Slot));
+		Assert.Equal([0, 2], presets[2].Slots.Select(slot => slot.Slot));
+
+		// family 1 只换槽 0，槽 2 写回默认；family 2 反之。
+		Assert.Equal("hair", presets[1].Slots[1].SourceMaterial);
 		Assert.False(presets[1].Slots[1].IsChanged);
+		Assert.Equal("face", presets[2].Slots[0].SourceMaterial);
+		Assert.False(presets[2].Slots[0].IsChanged);
+	}
+
+	[Fact]
+	public void Describe_AlwaysCoversEveryUsedSlotOnTheDefaultFamily()
+	{
+		// 默认族 = "所有东西的默认值"，也是别的选项不覆盖时唯一的兜底。
+		// 它通常不属于任何轴（作者的轴从 1 族起）—— 若也按轴过滤，基底会变成 0 个材质。
+		var model = Model(
+			["face", "body", "hair"],
+			[
+				["face", "body", "hair"],
+				["faceBlue", "body", "hair"],
+			]) with
+		{
+			MaterialGroups = [new SourceMaterialGroup("衣服颜色", 1, 1)],
+		};
+
+		var presets = MaterialPresetPlan.Describe(model);
+
+		Assert.Equal([0, 1, 2], presets[0].Slots.Select(slot => slot.Slot));
+		Assert.Equal([0], presets[1].Slots.Select(slot => slot.Slot));
+	}
+
+	[Fact]
+	public void Describe_KeepsDifferentAxesOnDisjointSlotsSoTheyCanBeCombined()
+	{
+		// 用户明确说过"不必做成互斥"：衣服与头发是两条轴，可以同时启用。
+		// 前提是两条轴覆盖的槽位**不重叠**，否则后启用的那条会把另一条盖回默认。
+		var model = Model(
+			["face", "body", "hair"],
+			[
+				["face", "body", "hair"],
+				["faceBlue", "body", "hair"],
+				["face", "body", "hairWhite"],
+			]) with
+		{
+			MaterialGroups = [new SourceMaterialGroup("衣服颜色", 1, 1), new SourceMaterialGroup("头发颜色", 2, 1)],
+		};
+
+		var presets = MaterialPresetPlan.Describe(model);
+
+		Assert.Equal([0], presets[1].Slots.Select(slot => slot.Slot));
+		Assert.Equal([2], presets[2].Slots.Select(slot => slot.Slot));
+		Assert.Equal("衣服颜色", presets[1].Name);
+		Assert.Equal("头发颜色", presets[2].Name);
 	}
 
 	[Fact]
@@ -190,6 +247,21 @@ public sealed class MaterialPresetPlanTests
 
 		Assert.Equal(3, presets.Count);
 		Assert.All(presets, preset => Assert.Null(preset.Name));
+	}
+
+	[Fact]
+	public void Describe_SkipsFamiliesThatChangeNothing()
+	{
+		// 实测恋星milfy 的第 9 族一个槽都没换：列出来只会让人以为选错了（点下去画面毫无变化）。
+		var model = Model(
+			["face", "body", "face1"],
+			[["face", "body", "face1"], ["face1", "body", "face1"], ["face", "body", "face1"]]);
+
+		var presets = MaterialPresetPlan.Describe(model, usedSlots: [0]);
+
+		Assert.Equal(2, presets.Count);
+		Assert.Equal(0, presets[0].Index);
+		Assert.Equal(1, presets[1].Index);
 	}
 
 	[Fact]

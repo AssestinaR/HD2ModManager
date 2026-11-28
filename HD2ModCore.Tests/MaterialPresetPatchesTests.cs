@@ -215,7 +215,7 @@ public sealed class MaterialPresetPatchesTests : IDisposable
 
 		File.WriteAllText(Path.Combine(convert, "host", "sections.json"), "{}");
 
-		var report = VpkConversionReport.TryParse($$"""
+		var raw = $$"""
 			{
 			  "patches": [
 			    { "name": "host.vpk", "kind": "model", "unitPatch": "{{Archive}}.patch_0" },
@@ -231,10 +231,11 @@ public sealed class MaterialPresetPatchesTests : IDisposable
 			    }
 			  ]
 			}
-			""")!;
+			""";
+		var report = VpkConversionReport.TryParse(raw)!;
 
 		var target = Path.Combine(_root, "mod", "sectional");
-		var result = VpkPayloadCollector.Collect(convert, target, report, "host");
+		var result = VpkPayloadCollector.Collect(convert, target, report, "host", raw);
 
 		Assert.True(result.Succeeded, result.Error);
 		Assert.Equal(1, result.UnitPatches);
@@ -246,5 +247,74 @@ public sealed class MaterialPresetPatchesTests : IDisposable
 		Assert.Equal("host|" + Archive + ".patch_0", Content(0));
 		Assert.Equal("materials|" + Archive + ".patch_0", Content(1));
 		Assert.Equal("materials|" + Archive + ".patch_3", Content(4));
+
+		// **报告必须跟着改成平铺后的名字**，`materialPatches` 数组也要改。
+		// 只改单值的 `materialPatch` 会造成报告自相矛盾（实测 2026-11-28：materialPatch=patch_11
+		// 而 materialPatches 还是 patch_0..patch_9），于是 patches.json 按文件名匹配全部错位，
+		// 材质选项名塌成「模型内置材质」。
+		Assert.NotNull(result.ReportJson);
+		var rewritten = VpkConversionReport.TryParse(result.ReportJson!);
+		Assert.NotNull(rewritten);
+		var materialSource = rewritten!.Patches.Single(patch => patch.Name == "materials.vpk");
+		Assert.Equal(
+			new[] { $"{Archive}.patch_1", $"{Archive}.patch_2", $"{Archive}.patch_3", $"{Archive}.patch_4" },
+			materialSource.AllMaterialPatches);
+		Assert.Equal($"{Archive}.patch_1", materialSource.MaterialPatch);
+	}
+
+	[Fact]
+	public void RebuildDoesNotCarryOldOptionNamesAcrossAPatchShapeChange()
+	{
+		// 实测 2026-11-28：材质包从"1 份材质 patch"变成"1 基底 + 9 预设"之后，按序号继承把旧那行的
+		// 名字（模型内置材质）接到了新的第 1 份上，于是 10 行全叫模型内置材质。
+		// 序号在两种形状之间没有对应关系 ⇒ 形状变了就一个字段都不继承。
+		var mod = NewMod();
+		for (var index = 0; index <= 4; index++) AddPatch(mod, index);
+
+		var previous = new SectionalPatchManifestDocument(
+			SectionalPatchManifest.CurrentSchema,
+			DateTimeOffset.UtcNow.AddDays(-1),
+			[
+				new SectionalPatchGroupEntry(0, Archive, SectionalPatchRole.Unit, "host.vpk"),
+				new SectionalPatchGroupEntry(1, Archive, SectionalPatchRole.Material, "materials.vpk", "模型内置材质"),
+			]);
+
+		var document = SectionalPatchManifestFile.Build(
+			Payload(mod), Archive, PresetReport(), DateTimeOffset.UtcNow, null, previous);
+
+		Assert.Equal("默认配色", document.Patches.Single(entry => entry.PatchIndex == 1).OptionName);
+		Assert.Equal("预设 1", document.Patches.Single(entry => entry.PatchIndex == 2).OptionName);
+		Assert.DoesNotContain(document.Patches, entry => entry.OptionName == "模型内置材质");
+	}
+
+	[Fact]
+	public void RebuildKeepsUserNamesWhenThePatchShapeIsUnchanged()
+	{
+		// 形状没变时必须继续继承用户改的名字 —— 否则每次重转都会把用户起的名抹掉。
+		var mod = NewMod();
+		AddPatch(mod, 0);
+		AddPatch(mod, 1);
+
+		var report = VpkConversionReport.TryParse($$"""
+			{
+			  "patches": [
+			    { "name": "host.vpk", "kind": "model", "unitPatch": "{{Archive}}.patch_0" },
+			    { "name": "materials.vpk", "kind": "material", "materialPatch": "{{Archive}}.patch_1" }
+			  ]
+			}
+			""")!;
+
+		var previous = new SectionalPatchManifestDocument(
+			SectionalPatchManifest.CurrentSchema,
+			DateTimeOffset.UtcNow.AddDays(-1),
+			[
+				new SectionalPatchGroupEntry(0, Archive, SectionalPatchRole.Unit, "host.vpk"),
+				new SectionalPatchGroupEntry(1, Archive, SectionalPatchRole.Material, "materials.vpk", "我起的名字"),
+			]);
+
+		var document = SectionalPatchManifestFile.Build(
+			Payload(mod), Archive, report, DateTimeOffset.UtcNow, null, previous);
+
+		Assert.Equal("我起的名字", document.Patches.Single(entry => entry.PatchIndex == 1).OptionName);
 	}
 }
