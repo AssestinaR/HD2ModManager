@@ -1,0 +1,206 @@
+# 材质预设（skin family）拆成独立 patch —— 实施计划（2026-11-28）
+
+> 承接 [`vpk2patch-material-multi-variant-analysis-20261128.md`](vpk2patch-material-multi-variant-analysis-20261128.md)。
+> 那一轮的问题是「变体在包里怎么表达」，现在有实物答案了：**mdl 的 skin family 表**。
+>
+> 用户对切换机制的裁定（原话）：**「我们已经有了完整实现，只是没有将 vpk 中的所有材质选项给拿出来，也就是说现在只是缺材质，不缺别的任何东西。」**
+> 所以本计划**不动运行时、不动 Unit、不动部署顺序语义**，只做「把包里那几套材质变成几个可勾选的材质选项」。
+
+---
+
+## 1. 实物证据（可复现）
+
+样本：`C:\Users\Administrator\Downloads` 下三个 L4D2 包（橘雪莉 / 二阶堂希罗 / 樱羽艾玛，魔法少女的魔女裁判主题）。
+每个包 = **8 个模型 VPK**（对应 8 个生还者）+ **1 个「材质」VPK**。
+
+| 事实 | 怎么验的 |
+|---|---|
+| 模型 VPK 里**一个 VMT/VTF 都没有**（只有 mdl/vvd/vtx/vgui/addoninfo） | `python .local-notes/probe/vpk_list.py <vpk>`，10 条目 |
+| mdl 头：`numtextures == numskinref`，**`numskinfamilies = 4`**（三个包都是 4 族） | `python .local-notes/probe/mdl_skins.py <vpk> models/survivors/survivor_namvet` |
+| 材质名表 = 4 套预设的**并集**；family 0 = 恒等（origin），family 1..3 把前 17 个槽指向本预设的材质 | 同上，逐族打印 |
+| 材质包按预设**分目录**：`materials/emmalimbover/{origin,white,blue,orange}/*.vmt` | `vpk_list.py` 条目表 |
+| 变体 VMT 就是普通 `VertexlitGeneric`，只有 `$basetexture`（与 `$bumpmap`/`$phongexponenttexture`）指向本预设 | `vpk_list.py --vmt` |
+
+三份包的规模：
+
+| 包 | numtextures/skinref | numskinfamilies | numbodyparts |
+|---|---|---|---|
+| 樱羽艾玛 for bill | 40 | **4** | 22 |
+| 橘雪莉 for bill | 46 | **4** | 24 |
+| 二阶堂希罗 for bill | 36 | **4** | 26 |
+
+外部佐证：
+- 本仓 [`docs/agent/external/L4D2-AUTHORITATIVE-FACTS.md:257`](external/L4D2-AUTHORITATIVE-FACTS.md#L257) —— **`numskinref` 恒等于 `numtextures`**（语料 3301/3301），所以「槽数 = 材质名数」是可靠前提。
+- [`vpk-to-hd2-conversion-plan.md:1908`](../vpk-to-hd2-conversion-plan.md#L1908) —— L4N 的"材质预设"就是 `$TextureGroup "skinfamilies"`；L4N 读**模型的 skinfamily 表**生成菜单。
+- [L4N 相关的作者说明](https://afdian.com/p/f264c436e46e11efbf9652540025c377) —— 菜单末尾有 **Skin** 选项（= `m_nSkin`）。
+- [TLS 材质组科普](https://www.bilibili.com/opus/1032706040048648201) —— QC 里 `$texturegroup skinfamilies { { 材质A 材质B } { ... } }`，每个内层大括号就是**一族**（按槽位顺序列材质名），与本计划读到的 `skinindex` 表同构。
+
+---
+
+## 2. 今天发生了什么（按代码走一遍，就能看出"缺"在哪）
+
+1. **模型 VPK 转换**（`ConvertVpkAsync` 的模型分支）
+   `MaterialPaths` = mdl 里的 40 个名字；三角形的 `material` 是**槽位下标**，我们直接拿 `MaterialPaths[槽位]` 当材质名
+   ⇒ 得到的是 **family 0（origin）** 那一套（因为三份包的 family 0 都是恒等）。
+   `RequiredStems` = 几何真正用到的 17 个 ⇒ Unit 只引用这 17 个 id。
+2. **材质 VPK 转换**（同一函数，`!isModel` 分支）
+   `scope.OwnedVmtNames` = 包里的 40 个 VMT ⇒ **40 个材质全部写进同一个 patch**。
+   其中 23 个（另外三套预设）没有任何 Unit 引用 → `VpkMaterialOutcome.SourceMaterialIndex = -1`（"本 VPK 自带、模型没用到"）。
+3. **上机结果**：只有 origin 那一套能被看到；另外三套是**占体积但选不到**的死重量。
+
+> 所以「缺材质」的准确含义是：**三套预设缺"成为选项"的身份**，它们的像素其实已经在包里了。
+
+---
+
+## 3. 目标形态
+
+```
+<archive>.patch_0     Unit（不变；仍引用 17 个槽位材质 id）
+<archive>.patch_1     预设 0（origin）：17 个槽位材质 + 它们的贴图
+<archive>.patch_2     预设 1：同样那 17 个**名字**，内容取自 family 1
+<archive>.patch_3     预设 2
+<archive>.patch_4     预设 3
+```
+
+支撑这条路的既有事实（都不需要改）：
+
+| 事实 | 位置 |
+|---|---|
+| 材质 id 的**根是材质名**，不是 `$basetexture` | `SourceMaterialConverter.cs:3255-3281` |
+| 多个 patch 提供同一个 id 时，**后部署的覆盖先部署的** | `OverwriteMaterializer.cs:167-177`（`AllMaterialPatches` 注释） |
+| 材质层 = "启用集合"，默认全启用 | `OverwriteMaterializer.ResolveMaterialLayers`（`:210-240`） |
+| 每个材质选项 = 一个 patch，可命名/备注/配图/排序 | `SectionalPatchManifest.cs:70-90`、`MaterialOptionSettings` |
+| 部署时按 `DeployOrder` 连续编号，**与源序号无关** | `ApplyPlanner.cs:111-124`、`:161-191` |
+
+⇒ **同一个名字在 4 个 patch 里各写一份内容 = 4 个可切换的预设。** 这就是「把 VPK 里的所有材质选项拿出来」。
+
+---
+
+## 4. 改动清单（按依赖顺序，每步可独立验证）
+
+### P1 `HD2SourceModel`：读 skin family 表
+
+- `SourceModelReader` 增三个常量：`SkinRefCountOffset = 220`、`SkinFamilyCountOffset = 224`、`SkinIndexOffset = 228`
+  （现在是从 `216` 直接跳到 `232`，见 `SourceModelReader.cs:51-53`）。
+- `SourceModelDocument` 增 `SkinFamilies`（`IReadOnlyList<SourceSkinFamily>`，每族一条按槽位排列的材质名）。
+- 校验两条，**任一条不成立就不拆预设**（并记诊断，不抛）：
+  1. `numskinref == numtextures`（外部语料 100% 成立）；
+  2. `0 < numskinfamilies <= 上限`（取 64，够用且能挡住坏包）。
+- 单测：用三份实物 mdl 当 fixture（或抽成精简 fixture）钉住：族数 4、family 0 恒等、family 1 的槽 0 → `ekufaceBlue`。
+
+### P2 `SourceMaterialConverter`：允许"用 A 的内容造 B 的名字"
+
+- `Convert(name)` → `Convert(name, string? identityName = null)`。
+- 只有 `BuildMaterialIdentity` / `DeriveMaterialId` 用 `identityName`；**贴图名、模板、观感、matcap 全部照旧来自 `name`**。
+- 为什么必须这样：贴图 id 由 basename 派生（`Hd2AssetId.Texture`），若连贴图名一起改，四个预设的贴图会互相覆盖。
+- 单测：同一份 VMT 用两个身份名 → 材质 id 不同、贴图 id 完全相同。
+
+### P3 预设规划（新文件 `MaterialPresetPlan`，放 `HD2SourceMigration/VpkConversion/`）
+
+输入：模型文档（skin 表 + 材质名表）、模型几何（算"用到哪些槽"）、材质包的 VMT 名录。
+输出：每族一条 `MaterialPreset(Name, Entries, Skipped)`，`Entries` = `(输出名, 来源名)`。
+
+规则（每条都要有理由，写进代码注释）：
+
+1. **只处理几何真正用到的槽**（`UsedMaterialIndices`）。否则 40 槽里那 23 个填充槽会被当成材质，每个预设白背 23 个材质。
+2. `输出名 = names[table[0][s]]`，`来源名 = names[table[f][s]]`；两者相同也要写进本预设（**自洽**：用户只勾这一个预设时不依赖别人）。
+3. 来源 VMT 不存在 ⇒ 该槽回落到 `输出名` 自己的 VMT，并逐条报"这一族缺 X，回落到 origin"。
+4. 族数 = 1、或拿不到模型 ⇒ **不拆**（保持今天的行为），诊断里写明原因。
+5. 预设名派生：取本族**与 family 0 不同的那些来源 VMT 的公共目录段**（实测 `emmalimbover/blue/` → `blue`；`white`/`orange` 同理）；取不到就用 `预设 N`。
+6. 顺序 = mdl 里的族顺序（确定性；重构建可复现）。
+
+### P4 装配器：一变体一 session
+
+- `VpkPatchAssembler`：`materialSession`（`:509`）→ 会话列表；`ResolveAndEmitMaterials` 按预设分组写，`addedMaterialIds`/`addedTextureIds`/`textureSourcesById` 的语义改成**每会话一份**。
+- `VpkPackageResult.MaterialPackPath` → `MaterialPackPaths`（`IReadOnlyList<string>`）。
+- 文件名：预设 0 仍是 `{archive}.patch_0`（**与今天同名**，避免把老库的路径约定打散），其余 `{archive}.patch_1..N`。
+- `materialPackFileName` 参数（`CliApplication.cs:3990`）改成"前缀"语义。
+
+### P5 报告与清单（向后兼容是硬要求）
+
+| 位置 | 改法 |
+|---|---|
+| `VpkConversionPatchSummary.MaterialPatch` | → `MaterialPatches`；**读旧 JSON 的 `materialPatch` 单值要能退化** |
+| `CliApplication.ProjectConversion`（`:4623`） | 同时写 `materialPatch`（首个，兼容旧读方）与 `materialPatches`（列表） |
+| `VpkPayloadCollector`（`:125-131`） | 按列表顺序展开，序号连续 |
+| `SectionalPatchManifestFile.Match`（`:349-359`） | 支持列表；`DefaultOptionName`（`:335-347`）对同源多 patch 用**预设名** |
+| `MaterialOptionSettings` | 不改（已有 Order/Name/Notes/Image） |
+
+### P6 诊断命令（建议同批做，很小）
+
+`hd2mod vpk presets <vpk> [<vpk>...] [--model <vpk>] --json`：
+打印每个模型的族数、每族的槽位映射、来源是否存在、建议的预设名。**不产物**。
+先让"这个包到底有几套材质、缺哪几个"变成看得见的东西，再谈产物。
+
+---
+
+## 5. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| 材质包单独转换（队列里没有模型） | 不拆，行为与今天一致；诊断说明"缺模型，无法拆预设" |
+| 多模型批（8 个模型共用一个材质包） | 管理器按组转换（`VpkImportService` 每组一个临时目录 + 每组一次 `vpk2patch`，见 `VpkRebuildService.cs:224-226` 的 `sources`），所以每次只有一个模型；直接命令行整批时取"报告里该模型"的族表，拿不到就不拆 |
+| `numskinref != numtextures` | 不拆 + 诊断（不做猜测性映射） |
+| 同 id 多 patch 的覆盖语义 | 依赖既有契约（B1/B2/B3 已实证）；本计划只增加提供者，不改变"后部署赢" |
+| 体积 | 从"1 个 40 材质"变成"4 个 17 材质"，共享贴图（lightwarp、部分法线）会重复 4 份。**先实测一份包的总大小**再定；超预期就先把共享贴图改成"只由预设 0 提供"，但这会破坏自洽，作为退路而非默认 |
+| 旧库兼容 | 报告 `materialPatch` / 清单 `optionName` 都按"旧单值可读"实现，且写测试 |
+| 重构建可复现 | 族顺序 = mdl 顺序；patch 序号 = 族序号；预设名派生是纯函数 |
+
+---
+
+## 6. 验收
+
+1. 三份样本包导入 → 每个 Mod 的材质选项列表 = **4 行**，名字能区分（`origin`/`white`/`blue`/`orange` 或 `预设 N`）。
+2. 只勾 origin、只勾 white、全勾 → 上机外观分别正确（全勾时按顺序，最后一个赢）。
+3. 老库 Mod（MourningVeil B1/B2/B3 折并那种、单族模型）行为**逐字节不变**。
+4. `dotnet build -c Debug` 0 警告 0 错误；`dotnet test -c Debug` 绿（含新增单测）。
+
+---
+
+## 7. 需要你确认的两处（其余我已按证据定了）
+
+1. **选项名从哪来**：我建议用"包内目录名"（`white`/`blue`/`orange`），取不到才用 `预设 N`。
+2. **预设 0 的选项名**：沿用既有的「模型内置材质」，还是用材质包的名字？
+
+---
+
+## 8. 进度（P1 + P6 已完成）
+
+**做了什么**
+
+- `SourceModelReader` 读 `numskinref`(220) / `numskinfamilies`(224) / `skinindex`(228)；
+  表头自相矛盾、越界、族数离谱一律记诊断并把表交空（不猜）。
+- `SourceModelDocument.SkinFamilies` / `SkinRefCount` / `HasMaterialPresets`
+  （槽位数必须等于材质名数，否则不算可信的表）。
+- `MaterialPresetPlan.Describe(model, usedSlots, sourcePathOf)`：族表 → 预设列表（纯计算，无 IO）。
+- `hd2mod vpk presets <vpk...> [--json]`：只读诊断，打印族数、每族换掉的槽、来源材质在不在包里。
+- 单测：`SourceSkinFamilyTests`（8 条，合成 mdl）+ `MaterialPresetPlanTests`（11 条）。
+
+**实物复核**（`hd2mod vpk presets`，三份 L4D2 包 + 库里一个）
+
+| 包 | 模型 | 材质名 | 族 | 每族换的槽 | 派生出的预设名 |
+|---|---|---|---|---|---|
+| 樱羽艾玛 for bill | survivor_namvet | 40 | 4 | 0 / 7 / 8 / 8 | `blue` / `orange` / `white` |
+| 橘雪莉 for bill | survivor_namvet | 46 | 4 | 0 / 10 / 8 / 9 | `pink` / `green` / `dark` |
+| 二阶堂希罗 for bill | survivor_namvet | 36 | 4 | 0 / 6 / 6 / 6 | `sakura` / `emerald` / `blue` |
+| （臂模型）以上三个 | v_arms_bill | 33/39/26 | 4 | 同上量级 | 同上 |
+| **恋星milfy**（既有库） | survivor_namvet | 29 | **10** | 0 / 5 / 5 / 2 / 2 / 1 / 1 / 1 / 1 / **0** | 全叫 `koihoshi`（同一目录，派生不出） |
+
+**这张表暴露了一件计划里没想到的事**：既有库里就有多族模型（恋星milfy 10 族），
+而且它的形状与 L4N 那三份**根本不同**：
+
+- L4N 三份：每族换 7~10 个槽（占用到槽位的 45%~60%），是**完整的几套配色**。
+- 恋星milfy：每族只换 1~5 个槽（3%~17%），还有一族**一个槽都没换** —— 那是 VRM 转换工具
+  把"每个材质变体"各摊成一族的结果，**不是整套配色**。
+
+⇒ 这直接影响 §5 里"体积"那条，也影响"一套预设 = 一个自洽 patch"这个默认形态：
+
+| 形态 | L4N 三份（4 族，每族换一半） | 恋星milfy（10 族，每族换一两个） |
+|---|---|---|
+| **A. 自洽**（每族一个完整 patch） | 4 个 patch ≈ 与今天同样总大小 | **10 × 全部材质 ≈ 1.5 GB**（材质包本身 150 MB） |
+| **B. 增量 + 必装基底**（基线 patch 装全部槽位、恒部署；变体 patch 只装它换掉的槽） | 1 + 3 个 patch，总大小 ≈ 今天 | 1 + 9 个 patch，每个几 MB |
+
+B 需要在部署契约里加一层"必装材质基底"（与现在"unit 层恒装 + material 层可选"同构），
+`SectionalPatchManifest` / `OverwriteMaterializer` / 选项表各加一处；A 什么都不用加。
+
+**下一步等这一条定**（其余按计划继续）。

@@ -2892,6 +2892,13 @@ public static class CliApplication
 			return exitCode;
 		}
 
+		if (command.Length >= 2 && command[0] == "vpk" && command[1] == "presets")
+		{
+			// 只读诊断：这个包里到底有几套材质（mdl 的 skin family 表），每套换哪几个槽位。
+			// 与"产物"无关，所以不碰输出目录、不需要 game-data。
+			return CliVpkPresets.Run(invocation);
+		}
+
 		if (command.Length >= 2 && command[0] == "vpk" && command[1] == "rekey")
 		{
 			// 把 vpk2patch 产出的 7 个 Unit 换到某件护甲自己的 Unit 键上，
@@ -9044,6 +9051,12 @@ Unit 数据视图（只读；直接解析 Patch 内的 Unit 网格与骨骼，�
 	  hd2mod context export --library <Mod库目录> --output context.json
 	  hd2mod source inspect <VPK文件> [<模型名片段>] [--output source-model-report.json] [--overwrite] --json
 	  hd2mod source retarget <VPK文件> [<模型名片段>] --avatar-toc <avatar Unit TocData> [--bone-hash <hash→名字表>] --output <输出目录> [--overwrite] --json
+	  hd2mod vpk presets <VPK文件> [<VPK文件> ...] --json
+	    只读诊断：列出每个模型有几套**材质预设**（mdl 的 skin family 表 = m_nSkin），
+	    每套换了哪些槽位、来源材质在不在这次给的包里。**不产物、不改文件。**
+	    L4N 生态里作者会把多套配色打进**同一个材质 VPK**，靠这张表切换；
+	    这个命令就是用来确认"这个包到底有几套、缺哪几个"的。
+	    要连材质包一起指过来，才核对得了来源是否存在。
 	  hd2mod vpk rekey <Mod GUID 或前缀> [--archive-id <护甲归档>[,<头盔归档>]] [--disabled <unit:1,2;…>] [--head-merge on|off] --manager-root <管理器目录> --library <Mod库目录> --game-data <游戏data目录> --json
 	    把 vpk2patch 产出的 Unit 换到某件护甲自己的 Unit 键上，其余件用隐藏 Unit 顶掉；产物写进 Overwrite/（来源不动）。
 	    --head-merge off（默认）

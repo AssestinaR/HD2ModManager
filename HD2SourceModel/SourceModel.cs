@@ -146,6 +146,26 @@ public sealed record SourceBodyPartModel(
 /// <summary>MDL 里 <c>mstudiobodyparts_t</c> 的一层（头、躯干、裙子、鞋子……）。</summary>
 public sealed record SourceBodyPart(string Name, IReadOnlyList<SourceBodyPartModel> Models);
 
+/// <summary>
+/// mdl 的一族 skin family —— Source 原生的**材质预设**。
+/// <para>
+/// <b>这就是"一个包里装多种材质"的表达方式。</b>引擎侧是 <c>m_Local.m_nSkin</c>：选第 f 族，
+/// 每个材质槽就换成 <c>skinindex[f * numskinref + 槽]</c> 指定的那份材质。L4N 平台读这张表
+/// 生成菜单末尾的 Skin 选项，所以在 L4N 生态里作者会把 4 套配色**打进同一个材质 VPK**，
+/// 靠这张表切换（实测三份 L4D2 包都是 4 族）。
+/// </para>
+/// <para>
+/// 这与 VMT 里的 <c>$texturegroup "skinfamilies"</c> 是同一机制的两种写法：QC 里写
+/// <c>$texturegroup skinfamilies { { 材质A 材质B } { … } }</c>，编译后就落成这张表。
+/// </para>
+/// </summary>
+/// <param name="Index">族下标（= <c>m_nSkin</c> 的取值）；0 是默认族。</param>
+/// <param name="Materials">
+/// 按**槽位**排列的材质名（已经用 <see cref="SourceModelDocument.MaterialPaths"/> 解成名字）。
+/// 解不出来的槽是空字符串 —— 那表示"这族的这个槽没有对应材质"，不是"用默认族的"。
+/// </param>
+public sealed record SourceSkinFamily(int Index, IReadOnlyList<string> Materials);
+
 /// <summary>一组蒙皮权重。</summary>
 public readonly record struct SourceVertexWeight(int BoneIndex, float Weight);
 
@@ -252,4 +272,33 @@ public sealed record SourceModelDocument(
 	/// <summary>按名字取它的候选全路径（同名不同目录时会有多条，按 <c>Priority</c> 升序）。</summary>
 	public IEnumerable<SourceMaterialRef> RefsFor(string materialName)
 		=> MaterialRefs.Where(reference => string.Equals(reference.Name, materialName, StringComparison.OrdinalIgnoreCase));
+
+	/// <summary>
+	/// 每个"材质预设"有多少个槽位（mdl 的 <c>numskinref</c>）。<c>0</c> = 这张表不存在 / 读不出来。
+	/// <para>
+	/// L4D2 语料里 <c>numskinref</c> <b>恒等于</b> <c>numtextures</c>（3301/3301，见
+	/// <c>docs/agent/external/L4D2-AUTHORITATIVE-FACTS.md</c>），所以它一般就等于
+	/// <see cref="MaterialPaths"/> 的条数。
+	/// </para>
+	/// </summary>
+	public int SkinRefCount { get; init; }
+
+	/// <summary>
+	/// skin family 表：一项 = 一套材质预设。空 = 没有这张表。
+	/// <para>
+	/// <b>注意它的语义单位是"族"，不是"材质"。</b>选了第 f 族，所有槽位一起换 ——
+	/// 所以"一套预设"是一个 patch，而不是"某个材质的几个变体各一个 patch"。
+	/// </para>
+	/// </summary>
+	public IReadOnlyList<SourceSkinFamily> SkinFamilies { get; init; } = [];
+
+	/// <summary>
+	/// 这份模型的材质预设能不能用来拆分材质包。
+	/// <para>
+	/// 三个条件缺一不可：槽位数 &gt; 0、族数 &gt; 1（1 族 = 没有预设）、且槽位数与材质名数一致
+	/// （不一致说明这张表和材质名表对不上，任何映射都是猜的）。
+	/// </para>
+	/// </summary>
+	public bool HasMaterialPresets =>
+		SkinRefCount > 0 && SkinFamilies.Count > 1 && SkinRefCount == MaterialPaths.Count;
 }
