@@ -140,4 +140,97 @@ public sealed class SourceSkinFamilyTests
 		Assert.Equal("body", model.SkinFamilies[1].Materials[1]);
 		Assert.True(model.HasMaterialPresets);
 	}
+
+	// ---------------------------------------------------------------- neko_material_group
+	//
+	// L4N 的材质选项**名字**在 mdl 的 KeyValues 块里（实测恋星milfy）：
+	//
+	//   mdlkeyvalue
+	//   {
+	//      left4neko { "name" "恋星milfy" }
+	//      neko_material_group { "衣服颜色" { i 1 c 2 } "头发颜色" { i 3 c 2 } }
+	//   }
+	//
+	// 族表（skinindex）本身没有任何名字，所以这是唯一的权威来源。
+
+	private static byte[] GroupedMdl(string? keyValues) => BuildMdl(
+		"survivor_namvet",
+		48,
+		[new BoneSpec("root", -1)],
+		OneBodyPart(),
+		["face", "body", "faceAlt", "bodyAlt"],
+		[[0, 1, 2, 3], [2, 3, 2, 3], [0, 1, 2, 3], [0, 1, 2, 3]],
+		keyValues);
+
+	[Fact]
+	public void Read_ReadsNekoMaterialGroupsFromTheKeyValueBlock()
+	{
+		var model = SourceModelReader.Read(GroupedMdl("""
+			mdlkeyvalue
+			{
+			left4neko { "name" "恋星milfy" "scale" "1"  }
+
+			neko_material_group { "衣服颜色" { i 1 c 2 } "头发颜色" { i 3 c 1 }}
+			}
+			"""));
+
+		Assert.Equal(2, model.MaterialGroups.Count);
+		Assert.Equal("衣服颜色", model.MaterialGroups[0].Name);
+		Assert.Equal(1, model.MaterialGroups[0].FirstFamily);
+		Assert.Equal(2, model.MaterialGroups[0].Count);
+		Assert.Equal("头发颜色", model.MaterialGroups[1].Name);
+		// 族 0 不属于任何分组（它是默认族）。
+		Assert.Null(model.MaterialGroupOf(0));
+		Assert.Equal("衣服颜色", model.MaterialGroupOf(1)?.Name);
+		Assert.Equal("衣服颜色", model.MaterialGroupOf(2)?.Name);
+		Assert.Equal("头发颜色", model.MaterialGroupOf(3)?.Name);
+	}
+
+	[Fact]
+	public void Read_LeavesGroupsEmptyWhenTheModelOnlyNamesItself()
+	{
+		// 实测三份 L4N 包都只有 left4neko { name } —— 它们的族是匿名的，调用方据此退回目录名。
+		var model = SourceModelReader.Read(GroupedMdl("""
+			mdlkeyvalue
+			{
+			left4neko { "name" "namvet"  }
+			}
+			"""));
+
+		Assert.Empty(model.MaterialGroups);
+		Assert.Null(model.MaterialGroupOf(1));
+		Assert.True(model.HasMaterialPresets);
+	}
+
+	[Fact]
+	public void Read_DropsMaterialGroupsWithoutAUsableRange()
+	{
+		var model = SourceModelReader.Read(GroupedMdl("""
+			mdlkeyvalue
+			{
+			neko_material_group { "坏的" { c 2 } "好的" { i 0 c 1 } }
+			}
+			"""));
+
+		Assert.Single(model.MaterialGroups);
+		Assert.Equal("好的", model.MaterialGroups[0].Name);
+		Assert.Contains(model.Diagnostics, item => item.Code == "MaterialGroupInvalid");
+	}
+
+	[Fact]
+	public void Read_IgnoresAKeyValueBlockThatPointsOutsideTheFile()
+	{
+		var mdl = GroupedMdl("""
+			mdlkeyvalue
+			{
+			neko_material_group { "衣服颜色" { i 1 c 2 } }
+			}
+			""");
+		WriteInt(mdl, 312, mdl.Length + 4096);
+
+		var model = SourceModelReader.Read(mdl);
+
+		Assert.Empty(model.MaterialGroups);
+		Assert.Contains(model.Diagnostics, item => item.Code == "KeyValueBlockUnreadable");
+	}
 }

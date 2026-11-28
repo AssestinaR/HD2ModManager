@@ -31,6 +31,12 @@ public sealed record MaterialPresetSlot(int Slot, string SlotMaterial, string So
 /// <param name="Slots">按槽位排列的对应关系。</param>
 public sealed record MaterialPreset(int Index, string? Name, IReadOnlyList<MaterialPresetSlot> Slots)
 {
+	/// <summary>
+	/// 这一族属于 L4N 的哪个材质分组（mdl 的 <c>neko_material_group</c>），如 <c>衣服颜色</c>。
+	/// <c>null</c> = 这个包没声明分组（实测三份 L4N 包都没有）⇒ <see cref="Name"/> 只能从包内目录派生。
+	/// </summary>
+	public string? Group { get; init; }
+
 	/// <summary>这一族真正要换内容的槽。空 = 这一族和默认族完全一样。</summary>
 	public IEnumerable<MaterialPresetSlot> ChangedSlots => Slots.Where(slot => slot.IsChanged);
 }
@@ -97,7 +103,17 @@ public static class MaterialPresetPlan
 				entries.Add(new MaterialPresetSlot(slot, slotMaterial, source));
 			}
 
-			presets.Add(new MaterialPreset(family.Index, DeriveName(entries, sourcePathOf), entries));
+			// 名字优先取**作者自己写的**分组名（mdl 的 neko_material_group）——
+			// 那是游戏里 L4N 菜单显示的东西，也是唯一"原作者认可"的称呼。
+			// 没有分组时才退回包内目录名（实测 L4N 三份包：blue / orange / white）。
+			var group = model.MaterialGroupOf(family.Index);
+			var name = group is null
+				? DeriveName(entries, sourcePathOf)
+				: group.Count == 1
+					? group.Name
+					: $"{group.Name} {family.Index - group.FirstFamily + 1}";
+
+			presets.Add(new MaterialPreset(family.Index, name, entries) { Group = group?.Name });
 		}
 
 		return DropAmbiguousNames(presets);

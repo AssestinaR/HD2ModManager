@@ -413,6 +413,11 @@ public static class SectionalPatchManifestFile
 			return $"预设 {matched.MaterialOrdinal}";
 		}
 
+		// 材质预设的基底：它在"一串配色"里就是默认那一套。用 VPK 名（实测长这样：
+		// "樱羽艾玛—魔法少女的魔女裁判战术 for 材质"）当选项名，玩家在列表里根本看不出这条是"原始配色"。
+		if (matched.IsPrimaryMaterial && matched.Patch.MaterialPatchCount > 1)
+			return "默认配色";
+
 		var name = matched.Patch.Name;
 		return string.IsNullOrWhiteSpace(name)
 			? SectionalPatchManifest.BuiltInMaterialOptionName

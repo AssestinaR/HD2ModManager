@@ -191,4 +191,29 @@ public sealed class MaterialPresetPlanTests
 		Assert.Equal(3, presets.Count);
 		Assert.All(presets, preset => Assert.Null(preset.Name));
 	}
+
+	[Fact]
+	public void Describe_PrefersTheAuthorsGroupNameOverTheFolderName()
+	{
+		// mdl 里的 neko_material_group 是**作者自己写的**分组名，也正是 L4N 菜单显示的东西。
+		// 组里有两族时补上序号（"衣服颜色 1/2"）；只有一族时就是组名本身。
+		var model = Model(
+			["face", "body", "face1", "hair1"],
+			[
+				["face", "body", "face1", "hair1"],
+				["face1", "body", "face1", "hair1"],
+				["face1", "body", "face1", "hair1"],
+			]) with
+		{
+			MaterialGroups = [new SourceMaterialGroup("衣服颜色", 1, 2)],
+		};
+
+		var presets = MaterialPresetPlan.Describe(model, usedSlots: [0]);
+
+		Assert.Equal(3, presets.Count);
+		Assert.Null(presets[0].Name);
+		Assert.Equal("衣服颜色 1", presets[1].Name);
+		Assert.Equal("衣服颜色", presets[1].Group);
+		Assert.Equal("衣服颜色 2", presets[2].Name);
+	}
 }

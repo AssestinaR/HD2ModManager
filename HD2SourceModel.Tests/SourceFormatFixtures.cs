@@ -55,13 +55,18 @@ internal static class SourceFormatFixtures
 	/// skin family（材质预设）表：每项是一族，长度 = 槽位数（<c>numskinref</c>）。
 	/// <c>null</c> = 不写这张表（<c>numskinfamilies = 0</c>，绝大多数模型的形状）。
 	/// </param>
+	/// <param name="keyValues">
+	/// mdl 的 KeyValues 文本块（<c>mdlkeyvalue { … }</c>）。L4N 的 <c>neko_material_group</c>
+	/// 就写在这里，带结尾 NUL。头部 +312/+316 是它的绝对偏移与长度（含 NUL）。
+	/// </param>
 	public static byte[] BuildMdl(
 		string name,
 		int version,
 		BoneSpec[] bones,
 		BodyPartSpec[] parts,
 		string[]? materials = null,
-		int[][]? skinFamilies = null)
+		int[][]? skinFamilies = null,
+		string? keyValues = null)
 	{
 		var materialCount = materials?.Length ?? 0;
 		var jiggleCount = bones.Count(bone => bone.JiggleFlags >= 0);
@@ -105,8 +110,11 @@ internal static class SourceFormatFixtures
 			&& skinFamilies.Any(row => row.Length != skinRefCount))
 			throw new ArgumentException("skinFamilies 里每一族的槽位数必须相同。", nameof(skinFamilies));
 		var skinIndexStart = nameStart + pool.Count;
+		var keyValueStart = skinIndexStart + (skinFamilyCount * skinRefCount * sizeof(ushort));
+		// 块里带结尾 NUL；头部的长度字段把 NUL 也算进去（实测 47 字符的块写 48）。
+		var keyValueBytes = keyValues is null ? null : Encoding.UTF8.GetBytes(keyValues + "\0");
 
-		var buffer = new byte[skinIndexStart + (skinFamilyCount * skinRefCount * sizeof(ushort))];
+		var buffer = new byte[keyValueStart + (keyValueBytes?.Length ?? 0)];
 
 		// --- 文件头 ---
 		Encoding.ASCII.GetBytes("IDST", buffer.AsSpan(0, 4));
@@ -123,6 +131,11 @@ internal static class SourceFormatFixtures
 			buffer.AsSpan(228), skinFamilyCount > 0 ? skinIndexStart : 0);
 		BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(232), parts.Length);
 		BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(236), bodyPartStart);
+		if (keyValueBytes is not null)
+		{
+			BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(312), keyValueStart);
+			BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(316), keyValueBytes.Length);
+		}
 
 		// --- 骨骼 ---
 		var jiggleCursor = 0;
@@ -203,6 +216,9 @@ internal static class SourceFormatFixtures
 				BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(at), (ushort)skinFamilies![family][slot]);
 			}
 		}
+
+		// --- KeyValues 块 ---
+		keyValueBytes?.CopyTo(buffer, keyValueStart);
 
 		return buffer;
 	}

@@ -115,7 +115,7 @@ public sealed class MaterialPresetPatchesTests : IDisposable
 	public void TheRequiredBaseIsDeployedEvenWhenTheUserDisabledEveryMaterial()
 	{
 		var mod = NewMod();
-		for (var index = 0; index <= 3; index++) AddPatch(mod, index);
+		for (var index = 0; index <= 4; index++) AddPatch(mod, index);
 
 		var document = SectionalPatchManifestFile.Build(Payload(mod), Archive, PresetReport(), DateTimeOffset.UtcNow);
 		Assert.Null(SectionalPatchManifestFile.TryWrite(Payload(mod), document));
@@ -124,6 +124,21 @@ public sealed class MaterialPresetPatchesTests : IDisposable
 		var (paths, _) = OverwriteMaterializer.ResolveMaterialLayers(mod, Array.Empty<string>());
 
 		Assert.Equal([$"{Archive}.patch_1"], paths.Select(Path.GetFileName));
+	}
+
+	[Fact]
+	public void TheBaseOfAPresetChainIsNamedDefaultColoursInsteadOfTheVpkName()
+	{
+		// 一串配色里，"第 0 族"就是默认那一套。用 VPK 名当选项名（实测长这样：
+		// "樱羽艾玛—魔法少女的魔女裁判战术 for 材质"）玩家看不出这条是原始配色。
+		var mod = NewMod();
+		for (var index = 0; index <= 4; index++) AddPatch(mod, index);
+
+		var document = SectionalPatchManifestFile.Build(Payload(mod), Archive, PresetReport(), DateTimeOffset.UtcNow);
+
+		Assert.Equal("默认配色", document.Patches.Single(entry => entry.PatchIndex == 1).OptionName);
+		// 变体没有预设名时退回"预设 N"，绝不会跟着基底一起叫默认配色。
+		Assert.Equal("预设 1", document.Patches.Single(entry => entry.PatchIndex == 2).OptionName);
 	}
 
 	[Fact]

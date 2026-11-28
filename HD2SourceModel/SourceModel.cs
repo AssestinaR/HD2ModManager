@@ -166,6 +166,34 @@ public sealed record SourceBodyPart(string Name, IReadOnlyList<SourceBodyPartMod
 /// </param>
 public sealed record SourceSkinFamily(int Index, IReadOnlyList<string> Materials);
 
+/// <summary>
+/// L4N 的**材质预设分组**（mdl 的 <c>mdlkeyvalue → neko_material_group</c>）。
+/// <para>
+/// <b>这才是游戏里那几行选项的名字来源。</b>L4N 作者的 QC 写法是
+/// <c>$TextureGroup "衣服颜色" { … }</c>，编译后族表本身不带名字（Source 的
+/// <c>skinindex</c> 只有下标），于是 L4N 用 mdl 的 KeyValues 块补上这一段：
+/// </para>
+/// <code>
+/// mdlkeyvalue
+/// {
+///   left4neko { "name" "恋星milfy" … }
+///   neko_material_group { "衣服颜色" { i 1 c 2 } "头发颜色" { i 3 c 2 } … }
+/// }
+/// </code>
+/// <para>
+/// 实测恋星milfy：<c>numskinfamilies = 10</c>，其中族 0 是默认、族 1..8 被四个组各占两族
+/// （i = 起始族下标，c = 族数）。没有这个块的包（实测三份 L4N 包都不带）族就是匿名的。
+/// </para>
+/// </summary>
+/// <param name="Name">作者写的分组名（如 <c>衣服颜色</c>）。</param>
+/// <param name="FirstFamily">起始族下标（含）。</param>
+/// <param name="Count">这一组占多少个族。</param>
+public sealed record SourceMaterialGroup(string Name, int FirstFamily, int Count)
+{
+	/// <summary>这个族下标属不属于这一组。</summary>
+	public bool Contains(int family) => family >= FirstFamily && family < FirstFamily + Count;
+}
+
 /// <summary>一组蒙皮权重。</summary>
 public readonly record struct SourceVertexWeight(int BoneIndex, float Weight);
 
@@ -301,4 +329,14 @@ public sealed record SourceModelDocument(
 	/// </summary>
 	public bool HasMaterialPresets =>
 		SkinRefCount > 0 && SkinFamilies.Count > 1 && SkinRefCount == MaterialPaths.Count;
+
+	/// <summary>
+	/// 材质预设的**分组名**（来自 mdl 的 <c>neko_material_group</c>）。空 = 这个包没声明名字
+	/// （实测三份 L4N 包都不带，只有 <c>left4neko { name }</c>）。
+	/// </summary>
+	public IReadOnlyList<SourceMaterialGroup> MaterialGroups { get; init; } = [];
+
+	/// <summary>这个族属于哪个分组；没有声明时为 <c>null</c>。</summary>
+	public SourceMaterialGroup? MaterialGroupOf(int family)
+		=> MaterialGroups.FirstOrDefault(group => group.Contains(family));
 }
