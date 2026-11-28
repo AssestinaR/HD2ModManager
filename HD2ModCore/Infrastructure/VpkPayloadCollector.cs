@@ -124,10 +124,16 @@ public static class VpkPayloadCollector
 
 			foreach (var patch in report.Patches)
 			{
-				if (string.IsNullOrWhiteSpace(patch.MaterialPatch)) continue;
-				if (!TryFindInSourceDirectory(produced, patch.Name, patch.MaterialPatch!, out var materialPath)) continue;
-				if (!seen.Add(materialPath)) continue;
-				ordered.Add((materialPath, false));
+				// 一个来源可以出多个材质 patch（材质预设：第 0 个是基底，其余是各族的增量）。
+				// **顺序就是族顺序**，不能按文件名重排 —— 部署时"后写的覆盖同 id 的内容"，
+				// 顺序变了就等于换了语义。
+				foreach (var materialPatch in patch.AllMaterialPatches)
+				{
+					if (string.IsNullOrWhiteSpace(materialPatch)) continue;
+					if (!TryFindInSourceDirectory(produced, patch.Name, materialPatch, out var materialPath)) continue;
+					if (!seen.Add(materialPath)) continue;
+					ordered.Add((materialPath, false));
+				}
 			}
 		}
 

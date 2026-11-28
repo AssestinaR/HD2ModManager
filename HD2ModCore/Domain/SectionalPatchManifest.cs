@@ -87,7 +87,17 @@ public sealed record SectionalPatchGroupEntry(
 	/// <summary>选项备注（用户写的，与 Mod 自己的备注分开）。</summary>
 	string? Notes = null,
 	/// <summary>选项配图文件名，实际文件在 <c>&lt;mod&gt;/.hd2modmanager/options/</c> 下。</summary>
-	string? ImageFileName = null);
+	string? ImageFileName = null,
+	/// <summary>
+	/// 这一组是**必装**的 —— 材质预设的基底。
+	/// <para>
+	/// 一个模型声明了 N 套材质预设时，转换器出 N 个材质 patch：<b>编号最小的那份装全部槽位材质</b>，
+	/// 其余只装本族换掉的槽。所以基底一旦不装，"没被换到的部件"就没有材质（游戏里是洋红）。
+	/// 部署时总是带上它，与 unit 层"恒装"是同一个道理。
+	/// </para>
+	/// <para>旧清单没有这个字段 ⇒ <c>false</c>，行为与以前完全一致。</para>
+	/// </summary>
+	bool Required = false);
 
 public sealed record SectionalPatchManifestDocument(
 	string Schema,

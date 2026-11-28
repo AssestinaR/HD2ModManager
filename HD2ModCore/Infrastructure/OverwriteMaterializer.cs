@@ -176,14 +176,34 @@ public static class OverwriteMaterializer
 			.ToArray();
 	}
 
+	/// <summary>
+	/// 转换报告里"模型自己那次转换"产出的材质 patch。旧报告只有一份，新报告可能有多份
+	/// （材质预设：一个预设一个 patch），全部算进来 —— 少一份就是"某个变体整套材质没了"。
+	/// </summary>
 	private static IReadOnlyList<string> BuiltInMaterialPatches(VpkConversionReport? report)
 	{
 		if (report is null) return Array.Empty<string>();
 		return report.Patches
-			.Select(patch => patch.MaterialPatch)
+			.SelectMany(patch => patch.AllMaterialPatches)
 			.Where(name => !string.IsNullOrWhiteSpace(name))
-			.Select(name => name!)
 			.Distinct(StringComparer.OrdinalIgnoreCase)
+			.ToArray();
+	}
+
+	/// <summary>
+	/// 清单里标了 <see cref="SectionalPatchGroupEntry.Required"/> 的材质 patch 文件名。
+	/// 这些是"材质预设的基底"，必须始终部署（见 <see cref="ResolveMaterialLayers"/>）。
+	/// </summary>
+	private static IReadOnlyList<string> RequiredMaterialPatches(string payload)
+	{
+		var manifest = SectionalPatchManifestFile.TryReadAsync(payload).AsTask().GetAwaiter().GetResult();
+		if (manifest is null)
+			return Array.Empty<string>();
+
+		return manifest.Patches
+			.Where(entry => entry.Required && entry.Role == SectionalPatchRole.Material)
+			.OrderBy(entry => entry.PatchIndex)
+			.Select(entry => entry.ArchiveHex16 + ".patch_" + entry.PatchIndex)
 			.ToArray();
 	}
 
@@ -219,6 +239,23 @@ public static class OverwriteMaterializer
 		var enabled = enabledPatchFileNames
 			?? ModSettingsFile.TryRead(modDirectory)?.EnabledMaterialPatches
 			?? AllMaterialPatches(modDirectory, payload);
+
+		// **材质预设的基底恒装。** 变体 patch 只装本族换掉的槽（源侧的 `m_nSkin` 也是这个语义：
+		// 本族没动的槽仍然用第 0 族那份材质）。用户把基底取消勾选 ⇒ 那些槽没有材质 ⇒ 洋红。
+		// 所以这里把必装的并回去 —— 与 unit 层"恒装"同一个道理，不是"帮用户多做决定"。
+		var required = RequiredMaterialPatches(payload);
+		if (required.Count != 0)
+		{
+			var merged = enabled.ToList();
+			foreach (var name in required)
+			{
+				if (!merged.Contains(name, StringComparer.OrdinalIgnoreCase))
+					merged.Add(name);
+			}
+
+			enabled = merged;
+		}
+
 		var unitFileName = $"{SectionalPatchManifestFile.ReadArchiveHex16(payload)}.patch_{UnitPatchIndex}";
 
 		var paths = new List<string>();

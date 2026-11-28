@@ -3,6 +3,11 @@ using HD2ModCore.Domain;
 namespace HD2ModCore.Infrastructure;
 
 /// <summary>材质选项的一行：详情页那块列表、命令行的输出都用它。</summary>
+/// <param name="Required">
+/// 必装（材质预设的基底）。<c>true</c> 时界面不该允许取消勾选 ——
+/// 变体 patch 只装本族换掉的槽，少了基底那些槽就没有材质（游戏里是洋红）。
+/// 旧清单没有这个字段 ⇒ <c>false</c>。
+/// </param>
 public sealed record MaterialOptionView(
 	int PatchIndex,
 	string PatchFileName,
@@ -10,7 +15,8 @@ public sealed record MaterialOptionView(
 	bool Enabled,
 	int Order,
 	string? Notes,
-	string? ImageFileName);
+	string? ImageFileName,
+	bool Required = false);
 
 /// <summary>
 /// 改动一个 Mod 的材质选项：启用/停用、排序、改名、备注、配图。
@@ -58,7 +64,8 @@ public static class MaterialOptionSettings
 				// 位置，两者本来就必须是同一个口径。
 				entry.Order ?? Math.Max(0, entry.PatchIndex - 1),
 				entry.Notes,
-				entry.ImageFileName));
+				entry.ImageFileName,
+				entry.Required));
 		}
 		// 展示顺序 = 部署顺序（小的在前，后部署的覆盖先部署的）。
 		return options.OrderBy(option => option.Order).ThenBy(option => option.PatchIndex).ToArray();

@@ -204,3 +204,54 @@ B 需要在部署契约里加一层"必装材质基底"（与现在"unit 层恒�
 `SectionalPatchManifest` / `OverwriteMaterializer` / 选项表各加一处；A 什么都不用加。
 
 **下一步等这一条定**（其余按计划继续）。
+
+---
+
+## 9. 形态已定：**增量 + 必装基底**（2026-11-28，按实物证据定）
+
+不是拍脑袋选的 —— 源侧语义本来就是增量：
+
+> `m_nSkin = f` 时，本族没动的槽**仍然用第 0 族那份材质**。实测樱羽艾玛 family 3（white）保留了
+> origin 的 `TAC 3` 与表情图；橘雪莉 family 1（pink）保留了 `cloth1`。
+
+所以「自洽的整套」不只是浪费，它还把源侧"没换"表达了两次。定案：
+
+| | 形态 |
+|---|---|
+| 转换 | 一个预设一个 patch。**编号最小的那份是基底**（装几何用到的全部槽位），其余只装本族换掉的槽 |
+| 命名 | 基底沿用调用方给的名字（材质 VPK → `patch_0`）；第 k 个 = 基底序号 + k |
+| 贴图 | 按 id 全局去重：同一张图只进最早需要它的那个 patch（实测 4 个包之间贴图**零重叠**，基底 29 张、变体 8~9 张） |
+| 清单 | `patches.json` 里同源多条时，编号最小那份标 `required: true`（`SectionalPatchGroupEntry.Required`） |
+| 部署 | `OverwriteMaterializer.ResolveMaterialLayers` 把 `required` 的**恒装** —— 与 unit 层恒装同一个道理 |
+| 界面 | `MaterialOptionView.Required` 供详情页禁止取消勾选；旧清单没有这个字段 ⇒ `false`，行为不变 |
+
+**已实现并实测**（P2~P5）
+
+- `Convert(name, identityName)`：用变体材质的内容造槽位名的材质（只换 id，贴图名不动）。
+- `VpkPatchAssembler`：材质预设走独立 session；`MaterialPackPaths` 变成列表；
+  `ShiftPatchIndex` 负责"基底序号 + k"。
+- 报告新增 `materialPatches`（列表，旧 `materialPatch` 保留）+ `materialPresetNames`（一一对应的预设名）。
+- `VpkConversionReport` / `VpkPayloadCollector` / `SectionalPatchManifestFile` 全部按列表处理；
+  变体 patch 的统计数字留空（报告只给"这个来源一共多少"，照抄就是在骗人）。
+- 单测：`SourceSkinFamilyTests`(8) + `MaterialPresetPlanTests`(11) + `MaterialPresetPatchesTests`(7)
+  + `ConvertWithAnIdentityName…`(1)。
+
+**端到端实测（樱羽艾玛 for bill + 它的材质包）**
+
+```
+patch_0  32 KB toc + 50 MB gpu   17 材质  29 贴图   ← 基底
+patch_1  23 KB      + 17 MB      17 材质   8 贴图   ← blue
+patch_2  24 KB      + 18 MB      17 材质   9 贴图   ← orange
+patch_3  23 KB      + 17 MB      17 材质   8 贴图   ← white
+```
+
+- 四个 patch 的**材质 id 集合完全相同**（17 个，逐个比对相等）⇒ 换 patch = 换外观，Unit 不动。
+- 贴图集合两两**零重叠** ⇒ 共享图只写一份，总大小 ≈ 源材质包（103 MB vs 146 MB）。
+- 报告：`materialPatches` 4 项、`materialPresetNames` = `["", "blue", "orange", "white"]`。
+
+**还剩的事**（都不影响正确性）
+
+1. 管理器详情页把 `Required` 那一行锁成不可取消（数据已经有了，UI 还没接）。
+2. 预设 0 的选项名：现在退回 VPK 名（"…for 材质"），是否改成「模型内置材质」或「原始配色」待定。
+3. `mod rebuild` 端到端跑一遍真实 Mod（要走导入 → 编译 → 部署），确认 `patches.json` 的
+   `required` 与选项名在实际 Mod 目录里也长对。

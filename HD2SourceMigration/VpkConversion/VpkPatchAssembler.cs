@@ -168,6 +168,15 @@ public sealed record VpkMaterialOutcome(
 	/// </summary>
 	public bool Placeholder { get; init; }
 
+	/// <summary>
+	/// 这个材质属于哪个材质预设（mdl skin family 的下标）。
+	/// <c>null</c> = 这次转换没有预设（单族模型 / 老包），此时它就是普通材质。
+	/// </summary>
+	public int? PresetIndex { get; init; }
+
+	/// <summary>预设名（派生自包内目录名）。<c>null</c> = 派生不出来，报告里按"预设 N"称呼。</summary>
+	public string? PresetName { get; init; }
+
 	/// <summary><c>-1</c> 表示这个材质不是模型引用的，而是本 VPK 自己带的（模型没用到的那些）。</summary>
 	public bool UsedByModel => SourceMaterialIndex >= 0;
 }
@@ -235,8 +244,16 @@ public sealed record VpkPackageResult(
 	/// 约定：一次导入 = 一个 VPK = 一个 patch。材质来自<b>别的</b> VPK，所以它们是外部材质包，
 	/// 不能塞进 Unit patch。Unit patch 里对 MaterialId 的引用在部署时由材质包解析。
 	/// </para>
+	/// <para>
+	/// <b>为什么是复数。</b>模型带材质预设（mdl 的 skin family 表）时，一个材质 VPK 要出
+	/// <b>一个预设一个 patch</b>：第 0 个是基底（装全部槽位材质），其余只装本族换掉的槽 ——
+	/// 部署时按顺序覆盖同 id 的内容。只有一族（绝大多数包）时这里就一项。
+	/// </para>
 	/// </summary>
-	public string? MaterialPackPath { get; init; }
+	public IReadOnlyList<string> MaterialPackPaths { get; init; } = [];
+
+	/// <summary>第一个材质包。<b>只关心"有没有材质"的调用方用它</b>；要逐预设处理请用 <see cref="MaterialPackPaths"/>。</summary>
+	public string? MaterialPackPath => MaterialPackPaths.Count == 0 ? null : MaterialPackPaths[0];
 
 	public int MaterialCount { get; init; }
 
@@ -448,6 +465,9 @@ public sealed class VpkPatchAssembler
 		// 头身合并：把头的注册件从「头盔槽 / 层 0」挪到胸部的第一个空层（见 MergeHeadIntoTorso）。
 		// **不改 patch 字节**，只改注册表条目，于是头盔 item 没有模型、头跟着护甲走。
 		bool mergeHeadIntoTorso = false,
+		// 材质预设（mdl 的 skin family 表，由调用方从**队列里的模型**算好，见 MaterialPresetPlan）。
+		// 非空且这次转换没有 Unit 时，材质会被拆成"一个预设一个 patch"。
+		IReadOnlyList<MaterialPreset>? materialPresets = null,
 		Action<string, int, int>? onProgress = null)
 	{
 		ArgumentNullException.ThrowIfNull(plans);
@@ -507,6 +527,9 @@ public sealed class VpkPatchAssembler
 		var forbidden = new HashSet<string>(forbiddenUnitIds ?? [], StringComparer.OrdinalIgnoreCase);
 
 		var materialSession = new CanonicalPatchSession();
+		// 材质预设：一个预设一个 session（见参数 materialPresets）。单族模型时这里是空的，
+		// 走上面那条 `materialSession` 的老路 —— 老包的行为逐字节不变。
+		var presetSessions = new List<(MaterialPreset Preset, CanonicalPatchSession Session)>();
 		var materialCount = 0;
 		var textureCount = 0;
 		var materialOutcomes = new List<VpkMaterialOutcome>();
@@ -521,7 +544,18 @@ public sealed class VpkPatchAssembler
 		// 源材质下标 → 材质 id。Unit 的作者要靠它把每一段指向正确的材质。
 		var materialIdsBySourceMaterial = new Dictionary<int, ulong>();
 
-		if (materialConverter is not null && (materialScope is not null || sourceMaterialNames is not null))
+		// 材质预设：**只在没有 Unit 时生效**。
+		//
+		// 理由：预设是"这个材质 VPK 属于某个模型、那个模型声明了几套配色"。带 .mdl 的包走的是
+		// 模型那条链（Unit + 零材质），它的材质来自别的 VPK，不该在这里拆；真混装时按老路走，
+		// 并在报告里说清楚（见下面 warnings）。
+		if (materialConverter is not null && materialPresets is { Count: > 0 } && plans.Count == 0)
+			ResolveAndEmitPresets();
+		else if (materialConverter is not null && materialPresets is { Count: > 0 })
+			warnings.Add(
+				$"这个包里有 .mdl，所以材质预设（{materialPresets.Count} 套）没有拆成多个 patch —— "
+				+ "预设按「材质 VPK + 模型 VPK」分工，模型包只出 Unit。");
+		else if (materialConverter is not null && (materialScope is not null || sourceMaterialNames is not null))
 			ResolveAndEmitMaterials();
 
 		// 眼球：把 UV 按 `$iris` 的平面投影重算一遍（见 EyeUv）。
@@ -806,16 +840,41 @@ public sealed class VpkPatchAssembler
 		}
 
 		// 材质包写进**另一个** patch 文件（同一个存档的下一个 patch 序号）。
-		string? materialPackPath = null;
-		if (materialSession.Entries.Count != 0)
+		//
+		// 有材质预设时是**一组**文件：第 0 个（基底）沿用原来的名字，第 k 个把 patch 序号加 k。
+		// 名字必须确定（族顺序 = mdl 里的顺序），否则重构建会重排选项、把用户设的顺序接错行。
+		var materialPackPaths = new List<string>();
+		var packBaseName = materialPackFileName
+			?? (patchFileName is null ? "9ba626afa44a3aa3.patch_0" : NextPatchIndexName(patchFileName));
+
+		if (presetSessions.Count != 0)
+		{
+			for (var presetIndex = 0; presetIndex < presetSessions.Count; presetIndex++)
+			{
+				var (_, presetSession) = presetSessions[presetIndex];
+				if (presetSession.Entries.Count == 0)
+					continue;
+
+				presetSession.Finalize(CanonicalDependencyClosureValidation.Valid);
+				var written = await new CanonicalPatchWriter()
+					.WriteAsync(
+						presetSession,
+						outputDirectory,
+						ShiftPatchIndex(packBaseName, presetIndex),
+						headerTemplateTocData,
+						overwriteExisting: true,
+						cancellationToken)
+					.ConfigureAwait(false);
+				materialPackPaths.Add(written.TocFilePath);
+			}
+		}
+		else if (materialSession.Entries.Count != 0)
 		{
 			materialSession.Finalize(CanonicalDependencyClosureValidation.Valid);
-			var packName = materialPackFileName
-				?? (patchFileName is null ? "9ba626afa44a3aa3.patch_0" : NextPatchIndexName(patchFileName));
 			var packWritten = await new CanonicalPatchWriter()
-				.WriteAsync(materialSession, outputDirectory, packName, headerTemplateTocData, overwriteExisting: true, cancellationToken)
+				.WriteAsync(materialSession, outputDirectory, packBaseName, headerTemplateTocData, overwriteExisting: true, cancellationToken)
 				.ConfigureAwait(false);
-			materialPackPath = packWritten.TocFilePath;
+			materialPackPaths.Add(packWritten.TocFilePath);
 		}
 
 		if (materialScope is not null && materialConverter is not null)
@@ -824,7 +883,7 @@ public sealed class VpkPatchAssembler
 		return new(tocPath, units, [])
 		{
 			ModelKey = modelKey,
-			MaterialPackPath = materialPackPath,
+			MaterialPackPaths = materialPackPaths,
 			MaterialCount = materialCount,
 			TextureCount = textureCount,
 			Materials = materialOutcomes,
@@ -833,6 +892,132 @@ public sealed class VpkPatchAssembler
 			Skipped = skipped,
 			MaterialGap = materialGap,
 		};
+
+		// ── 局部函数：材质预设 ────────────────────────────────────────────────
+		//
+		// 一个预设一个 patch。**第 0 个是基底**（装全部槽位材质），其余只装本族换掉的槽。
+		//
+		// 为什么变体只装"换掉的槽"而不是自洽的一整套：
+		//   · 源侧语义就是这样 —— `m_nSkin = f` 时，本族没动的槽**仍然用第 0 族那份材质**
+		//     （实测樱羽艾玛 family 3 保留 origin 的 `TAC 3` 与表情图）；
+		//   · 自洽会让"只换一个槽"的族白背整套材质。实测恋星milfy 有 10 族、每族只换 1~5 个槽，
+		//     自洽写法要写 10 份近乎相同的包（材质包本身 150 MB）；
+		//   · 代价是变体 patch 依赖基底 patch —— 部署侧必须保证基底恒装
+		//     （见 SectionalPatchGroupEntry.Required / OverwriteMaterializer）。
+		void ResolveAndEmitPresets()
+		{
+			var converter = materialConverter!;
+			var presets = materialPresets!;
+			var total = presets.Sum(preset => preset.Slots.Count);
+			var done = 0;
+			var noDraw = new List<string>();
+			var missing = new List<string>();
+			var baseRequired = 0;
+			var baseResolved = 0;
+
+			foreach (var preset in presets)
+			{
+				var presetSession = new CanonicalPatchSession();
+				// **材质去重必须按 session 算。** 同一套预设的每个槽位名字相同（`type` / `body`…），
+				// 用全局集合会让第 1 个预设之后的材质全被当成"写过了"而静默丢掉 ——
+				// 那正好是这次要修的那类 bug。
+				var presetMaterialIds = new HashSet<ulong>();
+				var presetTextureIds = new HashSet<ulong>();
+				var isBase = preset.Index == presets[0].Index;
+
+				foreach (var slot in preset.Slots)
+				{
+					var output = converter.Convert(slot.SourceMaterial, identityName: slot.SlotMaterial);
+					done++;
+					onProgress?.Invoke("materials", done, total);
+
+					if (output.IsSkipped)
+					{
+						// 源侧写着 `$no_draw`：这一族的这个槽就是不显示。单列，不进警告。
+						skipped.Add($"{slot.SlotMaterial}（预设 {preset.Index}）：源材质声明 $no_draw，跳过");
+						noDraw.Add(slot.SlotMaterial);
+						continue;
+					}
+
+					if (!output.IsValid || output.Material is null)
+					{
+						var reason = string.Join("；", output.Diagnostics);
+						warnings.Add(
+							$"预设 {DescribePreset(preset)} 的槽 {slot.Slot}（{slot.SlotMaterial} ← {slot.SourceMaterial}）"
+							+ $"合成失败：{reason}");
+						missing.Add(slot.SlotMaterial);
+						continue;
+					}
+
+					foreach (var notice in output.Notices)
+						warnings.Add(notice);
+
+					var material = output.Material;
+					if (presetMaterialIds.Add(material.Id))
+					{
+						presetSession.AddEntry(new CanonicalPatchSessionEntry(
+							new AssetKey(MaterialDependencyResolver.MaterialTypeId, material.Id),
+							CanonicalPatchEntryOwnership.TargetOutput,
+							material.TocData,
+							[],
+							[],
+							0, 0, 0, 0));
+						materialCount++;
+					}
+
+					addedMaterialIds.Add(material.Id);
+					foreach (var texture in output.Textures)
+						TryEmitTexture(texture, presetSession, presetTextureIds);
+
+					materialOutcomes.Add(new VpkMaterialOutcome(
+						-1,
+						slot.SourceMaterial,
+						material.Id,
+						material.TemplateName,
+						material.BaseTexture,
+						null)
+					{
+						// 基底的每个槽都算"落地"；变体只报它换掉的槽（其余在基底里）。
+						Emitted = presetMaterialIds.Contains(material.Id),
+						PresetIndex = preset.Index,
+						PresetName = preset.Name,
+					});
+
+					if (isBase)
+					{
+						baseRequired++;
+						baseResolved++;
+					}
+				}
+
+				if (isBase)
+					baseRequired = preset.Slots.Count;
+
+				presetSessions.Add((preset, presetSession));
+			}
+
+			// 总账：以**基底**为准（它就是"模型要多少材质"的答案），与单族路径同一套口径。
+			materialGap = new VpkMaterialGap(
+				RequiredCount: baseRequired,
+				ResolvedCount: baseResolved,
+				NoDraw: noDraw,
+				Missing: missing,
+				Fallback: []);
+
+			if (presets.Count > 1)
+			{
+				warnings.Add(
+					$"这个包带 {presets.Count} 套材质预设（mdl skin family）："
+					+ string.Join("、", presets.Select(preset => DescribePreset(preset)))
+					+ $"。已拆成 {presets.Count} 个材质 patch —— 第 0 个是基底（装全部槽位），其余只装本族换掉的槽，"
+					+ "所以**基底必须一直启用**，否则没被换到的部件会缺材质。");
+			}
+		}
+
+		string DescribePreset(MaterialPreset preset)
+			=> string.IsNullOrWhiteSpace(preset.Name)
+				? $"预设 {preset.Index}"
+				: $"预设 {preset.Index}（{preset.Name}）";
 
 		// ── 局部函数：材质与贴图的解析与写出 ──────────────────────────────────
 		//
@@ -1411,8 +1596,18 @@ public sealed class VpkPatchAssembler
 			}
 		}
 
-		void TryEmitTexture(SynthesizedTexture texture)
+		/// <param name="into">
+		/// 写进哪个 session。<c>null</c> = 合并材质包（<see cref="materialSession"/>）。
+		/// 材质预设传各自那份 —— 同一张 id 可以出现在多个预设里（它们内容相同），所以去重也按 session 算。
+		/// </param>
+		/// <param name="intoIds">与 <paramref name="into"/> 配套的"已写过"集合。</param>
+		void TryEmitTexture(
+			SynthesizedTexture texture,
+			CanonicalPatchSession? into = null,
+			HashSet<ulong>? intoIds = null)
 		{
+			var target = into ?? materialSession;
+			var addedIds = intoIds ?? addedTextureIds;
 			var scope = materialScope;
 			var providedByVpk = scope is not null && scope.ContainsVtf(texture.SourcePath);
 			var ownedHere = scope is null || scope.OwnsVtf(texture.SourcePath);
@@ -1466,8 +1661,12 @@ public sealed class VpkPatchAssembler
 			}
 
 			textureSourcesById[texture.Id] = texture.SourcePath;
+			addedIds.Add(texture.Id);
+			// **报告口径与"写进哪个 session"是两件事。** `addedTextureIds` 记的是"这次转换里写过它"，
+			// 预设路径下每张图只进最早需要它的那个 patch（共享贴图不重复），
+			// 但报告里绝不能说"没写" —— 那会让用户以为一整包贴图都丢了。
 			addedTextureIds.Add(texture.Id);
-			materialSession.AddEntry(new CanonicalPatchSessionEntry(
+			target.AddEntry(new CanonicalPatchSessionEntry(
 				new AssetKey(MaterialDependencyResolver.TextureTypeId, texture.Id),
 				CanonicalPatchEntryOwnership.TargetOutput,
 				texture.TocData,
@@ -1494,7 +1693,11 @@ public sealed class VpkPatchAssembler
 					name, id, DescribeOrigin(name), false,
 					plans.Count != 0
 						? "模型 patch 只出 unit，模型 VPK 里的贴图不进 patch"
-						: "没有任何材质的 $basetexture 指向它（法线图、光照映射这类 HD2 模板用不到）"));
+						// 有材质预设时"没写"多了一种原因：这个贴图只被**模型没用到的槽位**引用。
+						// 那种槽不进任何预设，所以它不是问题，也不该混进警告。
+						: presetSessions.Count != 0
+							? "几何用到的槽位里没有材质的 $basetexture 指向它（模型没用到的槽，或法线/光照映射这类 HD2 模板用不到）"
+							: "没有任何材质的 $basetexture 指向它（法线图、光照映射这类 HD2 模板用不到）"));
 			}
 		}
 
@@ -1653,5 +1856,26 @@ public sealed class VpkPatchAssembler
 			|| !int.TryParse(patchFileName[(separator + 1)..], out var index))
 			return patchFileName + ".materials";
 		return $"{patchFileName[..separator]}_{index + 1}";
+	}
+
+	/// <summary>
+	/// 把 <c>&lt;hex&gt;.patch_&lt;N&gt;</c> 的序号加 <paramref name="offset"/>。
+	/// <para>
+	/// 材质预设要一组文件（一个预设一个 patch），它们的序号必须连续且**确定**：调用方给的是基底名，
+	/// 其余按族顺序往后排。认不出命名时退回 <c>.pN</c> 后缀 —— 不可达（内部调用都传
+	/// <c>*.patch_N</c>），但宁可产出一个显眼的怪名字，也不要静默覆盖基底那份。
+	/// </para>
+	/// </summary>
+	internal static string ShiftPatchIndex(string patchFileName, int offset)
+	{
+		if (offset == 0)
+			return patchFileName;
+
+		var marker = patchFileName.LastIndexOf(".patch_", StringComparison.OrdinalIgnoreCase);
+		if (marker > 0
+			&& int.TryParse(patchFileName[(marker + ".patch_".Length)..], out var index))
+			return $"{patchFileName[..marker]}.patch_{index + offset}";
+
+		return $"{patchFileName}.p{offset}";
 	}
 }
