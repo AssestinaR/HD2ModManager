@@ -73,13 +73,16 @@ public sealed class MaterialOptionRowViewModel : BaseViewModel,
         | ModListRowAction.RemoveFromProfile
         | ModListRowAction.AddToProfile
         | ModListRowAction.ToggleDecoration
-        | ModListRowAction.ExportMod;
+        | ModListRowAction.ExportMod
+        // 基底的开关没有意义（部署侧恒装），藏掉比留一个点不动的按钮诚实。
+        | (IsRequired ? ModListRowAction.ToggleEnabled : ModListRowAction.None);
 
     public ModListRowPresentation RowPresentation => new(
+        // 基底 = 材质预设的基底（装全部槽位，其余变体只装自己换掉的槽）。
         // 内置 = 模型自带的那一份，不是折并进来的材质包。
-        TypeLabel: IsBuiltIn ? "内置" : "材质",
+        TypeLabel: IsRequired ? "基底" : IsBuiltIn ? "内置" : "材质",
         TypeTone: ModListRowTone.Muted,
-        ActivationLabel: enabled ? "已启用" : "未启用",
+        ActivationLabel: IsRequired ? "必装" : enabled ? "已启用" : "未启用",
         ActivationTone: enabled ? ModListRowTone.Success : ModListRowTone.Muted,
         OrderLabel: $"顺序 {view.Order + 1}",
         Summary: string.IsNullOrWhiteSpace(view.Notes) ? null : view.Notes);
@@ -88,8 +91,21 @@ public sealed class MaterialOptionRowViewModel : BaseViewModel,
         => string.Equals(view.Name, HD2ModCore.Domain.SectionalPatchManifest.BuiltInMaterialOptionName,
             StringComparison.Ordinal);
 
-    /// <summary>点电源图标：翻转并交给宿主落盘。</summary>
-    internal void Toggle() => owner.SetMaterialOptionEnabled(this, !enabled);
+    /// <summary>
+    /// 这一行是**材质预设的基底**：它装着全部槽位材质，其余变体只装自己换掉的槽。
+    /// <para>
+    /// 所以它不能被取消勾选（部署侧也会强制带上，见 <c>OverwriteMaterializer.ResolveMaterialLayers</c>）。
+    /// 界面这边藏掉开关只是别让人做一件做不到的事，真正兜底的是部署侧。
+    /// </para>
+    /// </summary>
+    public bool IsRequired => view.Required;
+
+    /// <summary>点电源图标：翻转并交给宿主落盘。基底不参与翻转。</summary>
+    internal void Toggle()
+    {
+        if (IsRequired) return;
+        owner.SetMaterialOptionEnabled(this, !enabled);
+    }
 
     /// <summary>把显示状态改成目标值。不落盘——落盘在宿主那里，失败时由宿主推回。</summary>
     internal void SetEnabledState(bool value)

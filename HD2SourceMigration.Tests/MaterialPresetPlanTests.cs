@@ -172,4 +172,23 @@ public sealed class MaterialPresetPlanTests
 		Assert.Single(preset.ChangedSlots);
 		Assert.Equal(0, preset.ChangedSlots.Single().Slot);
 	}
+
+	[Fact]
+	public void Describe_DropsNamesThatWouldLabelSeveralPresetsTheSame()
+	{
+		// 实测恋星milfy：9 个变体族的材质全在同一个目录下，派生出来全叫 koihoshi。
+		// 界面上 10 行长得一模一样 ⇒ 名字等于没有 ⇒ 一律作废，改用"预设 N"。
+		static string? PathOf(string name) => name.StartsWith("face", StringComparison.Ordinal)
+			? "materials/koihoshi/x"
+			: "materials/koihoshi/body";
+
+		var model = Model(
+			["face", "body", "face1", "face2"],
+			[["face", "body", "face1", "face2"], ["face1", "body", "face1", "face2"], ["face2", "body", "face1", "face2"]]);
+
+		var presets = MaterialPresetPlan.Describe(model, usedSlots: [0, 1], sourcePathOf: PathOf);
+
+		Assert.Equal(3, presets.Count);
+		Assert.All(presets, preset => Assert.Null(preset.Name));
+	}
 }

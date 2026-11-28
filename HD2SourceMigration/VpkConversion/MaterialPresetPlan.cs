@@ -100,7 +100,32 @@ public static class MaterialPresetPlan
 			presets.Add(new MaterialPreset(family.Index, DeriveName(entries, sourcePathOf), entries));
 		}
 
-		return presets;
+		return DropAmbiguousNames(presets);
+	}
+
+	/// <summary>
+	/// 同一个名字出现在多个预设上时，全部作废（改用"预设 N"）。
+	/// <para>
+	/// 实测恋星milfy：9 个变体族的材质全在同一个目录 <c>koihoshi</c> 下，派生出来全叫 <c>koihoshi</c> ——
+	/// 界面上 10 行长得一模一样，等于没有名字。**名字的唯一用处就是区分它们**，区分不了就不该留。
+	/// </para>
+	/// </summary>
+	private static IReadOnlyList<MaterialPreset> DropAmbiguousNames(List<MaterialPreset> presets)
+	{
+		var duplicated = presets
+			.Where(preset => !string.IsNullOrWhiteSpace(preset.Name))
+			.GroupBy(preset => preset.Name!, StringComparer.OrdinalIgnoreCase)
+			.Where(group => group.Count() > 1)
+			.Select(group => group.Key)
+			.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+		if (duplicated.Count == 0)
+			return presets;
+
+		return [.. presets.Select(preset =>
+			preset.Name is not null && duplicated.Contains(preset.Name)
+				? preset with { Name = null }
+				: preset)];
 	}
 
 	private static IReadOnlyList<int> ResolveSlots(SourceModelDocument model, IReadOnlyCollection<int>? usedSlots)

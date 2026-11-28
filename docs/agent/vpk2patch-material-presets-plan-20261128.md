@@ -224,6 +224,7 @@ B 需要在部署契约里加一层"必装材质基底"（与现在"unit 层恒�
 | 清单 | `patches.json` 里同源多条时，编号最小那份标 `required: true`（`SectionalPatchGroupEntry.Required`） |
 | 部署 | `OverwriteMaterializer.ResolveMaterialLayers` 把 `required` 的**恒装** —— 与 unit 层恒装同一个道理 |
 | 界面 | `MaterialOptionView.Required` 供详情页禁止取消勾选；旧清单没有这个字段 ⇒ `false`，行为不变 |
+| 预设名 | 派生自包内目录；**同一个名字出现在多个预设上时全部作废**（改用"预设 N"）——实测恋星milfy 9 个变体全在同一目录，派生出来全叫 `koihoshi`，那样的名字等于没有 |
 
 **已实现并实测**（P2~P5）
 
@@ -251,7 +252,13 @@ patch_3  23 KB      + 17 MB      17 材质   8 贴图   ← white
 
 **还剩的事**（都不影响正确性）
 
-1. 管理器详情页把 `Required` 那一行锁成不可取消（数据已经有了，UI 还没接）。
-2. 预设 0 的选项名：现在退回 VPK 名（"…for 材质"），是否改成「模型内置材质」或「原始配色」待定。
-3. `mod rebuild` 端到端跑一遍真实 Mod（要走导入 → 编译 → 部署），确认 `patches.json` 的
-   `required` 与选项名在实际 Mod 目录里也长对。
+1. ~~管理器详情页把 `Required` 那一行锁成不可取消~~ —— 已做：`MaterialOptionRowViewModel` 里
+   `Toggle()` 对基底直接返回、`HiddenActions` 藏掉开关、类型标签显示「基底 / 必装」。
+   **部署侧本来就强制带上它**，界面只是别让人做一件做不到的事。
+2. `mod rebuild` 端到端跑一遍真实 Mod（要走导入 → 编译 → 部署），确认 `patches.json` 的
+   `required` 与选项名在实际 Mod 目录里也长对。**这一条没做**：要往用户库里导入新 Mod，
+   属于会产生副作用的操作，得先问。
+3. 预设 0 的选项名：现在退回 VPK 名（"…for 材质"），是否改成「模型内置材质」或「原始配色」待定。
+4. 恋星milfy 那种"10 族、每族只换 1~5 个槽"的模型：增量形态下产物很小（9 个几 MB 的变体），
+   但**它的族其实是 VRM 工具摊平出来的**，语义上不像"几套配色"。要不要给一个上限
+   （比如族数 > N 就不拆）是产品问题，先按"忠实展开"走。
