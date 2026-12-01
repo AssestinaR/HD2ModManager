@@ -139,7 +139,7 @@ public static class MaterialPresetPlan
 			var entries = new List<MaterialPresetSlot>(coverage.Count);
 			foreach (var slot in coverage)
 			{
-				var slotMaterial = model.MaterialPaths[slot];
+				var slotMaterial = IdentityOf(model.MaterialPaths[slot]);
 				if (string.IsNullOrWhiteSpace(slotMaterial))
 					continue;
 
@@ -151,7 +151,7 @@ public static class MaterialPresetPlan
 				if (string.IsNullOrWhiteSpace(source))
 					source = slotMaterial;
 
-				entries.Add(new MaterialPresetSlot(slot, slotMaterial, source));
+				entries.Add(new MaterialPresetSlot(slot, slotMaterial, IdentityOf(source)));
 			}
 
 			// 名字优先取**作者自己写的**分组名（mdl 的 neko_material_group）——
@@ -174,6 +174,20 @@ public static class MaterialPresetPlan
 
 		return DropAmbiguousNames(meaningful.Count == 0 ? presets : meaningful);
 	}
+
+	/// <summary>
+	/// 材质名的**身份形态**：与 <c>VpkPatchAssembler.StemOf</c> / <c>VmtDocument.NormalizePath</c>
+	/// 完全一致（去目录、去扩展名、小写）。
+	/// <para>
+	/// ⚠️ <b>必须归一化，否则 unit 与材质会指向不同的 id。</b>实测 2026-12-01
+	/// <c>二阶堂希罗</c>：mdl 里声明的是 <c>Body</c> / <c>SV3</c> / <c>TAC 3</c>（带大写），
+	/// 而 unit 那条链用 <c>StemOf</c> 算 id（小写），预设这条链如果直接用声明名，
+	/// 算出来的就是 <c>hash("Body")</c> —— 于是 unit 引用的材质在包里根本不存在，
+	/// 脸上、胸口、袖口、手套全是洋红。
+	/// </para>
+	/// </summary>
+	private static string IdentityOf(string materialName)
+		=> Path.GetFileNameWithoutExtension(VmtDocument.NormalizePath(materialName));
 
 	/// <summary>
 	/// 同一个名字出现在多个预设上时，全部作废（改用"预设 N"）。

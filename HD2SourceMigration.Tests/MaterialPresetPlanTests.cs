@@ -29,10 +29,10 @@ public sealed class MaterialPresetPlanTests
 	/// 这正是实测的形状（樱羽艾玛 40 槽里前 17 个是真的、后面是填充）。
 	/// </summary>
 	private static SourceModelDocument TwoFamilies() => Model(
-		["face", "body", "faceAlt", "bodyAlt"],
+		["face", "body", "facealt", "bodyalt"],
 		[
-			["face", "body", "faceAlt", "bodyAlt"],
-			["faceAlt", "bodyAlt", "faceAlt", "bodyAlt"],
+			["face", "body", "facealt", "bodyalt"],
+			["facealt", "bodyalt", "facealt", "bodyalt"],
 		]);
 
 	[Fact]
@@ -69,7 +69,7 @@ public sealed class MaterialPresetPlanTests
 
 		Assert.Equal(1, presets[1].Index);
 		Assert.Equal(["face", "body"], presets[1].Slots.Select(slot => slot.SlotMaterial));
-		Assert.Equal(["faceAlt", "bodyAlt"], presets[1].Slots.Select(slot => slot.SourceMaterial));
+		Assert.Equal(["facealt", "bodyalt"], presets[1].Slots.Select(slot => slot.SourceMaterial));
 		Assert.All(presets[1].Slots, slot => Assert.True(slot.IsChanged));
 	}
 
@@ -83,7 +83,7 @@ public sealed class MaterialPresetPlanTests
 		Assert.Single(presets[0].Slots);
 		Assert.Equal(1, presets[0].Slots[0].Slot);
 		Assert.Equal("body", presets[0].Slots[0].SlotMaterial);
-		Assert.Equal("bodyAlt", presets[1].Slots[0].SourceMaterial);
+		Assert.Equal("bodyalt", presets[1].Slots[0].SourceMaterial);
 	}
 
 	[Fact]
@@ -129,6 +129,27 @@ public sealed class MaterialPresetPlanTests
 		Assert.False(presets[1].Slots[1].IsChanged);
 		Assert.Equal("face", presets[2].Slots[0].SourceMaterial);
 		Assert.False(presets[2].Slots[0].IsChanged);
+	}
+
+	[Fact]
+	public void Describe_NormalisesMaterialNamesSoUnitAndMaterialAgreeOnIds()
+	{
+		// 实测 2026-12-01 的 二阶堂希罗：mdl 声明的是 `Body` / `SV3` / `TAC 3`（带大写），
+		// 而 unit 那条链用 StemOf 算 id（小写）。预设这条链若直接用声明名，
+		// 算出来的是 hash("Body") —— unit 引用的材质在包里根本不存在，整片洋红。
+		var model = Model(
+			["Body", "SV3", "Body2"],
+			[
+				["Body", "SV3", "Body2"],
+				["BodySakura", "SV3Sakura", "Body2"],
+			]);
+
+		var presets = MaterialPresetPlan.Describe(model);
+
+		Assert.Equal(["body", "sv3", "body2"], presets[0].Slots.Select(slot => slot.SlotMaterial));
+		// 这条轴只换过槽 0、1，所以变体只覆盖这两格；名字一律小写。
+		Assert.Equal(["bodysakura", "sv3sakura"], presets[1].Slots.Select(slot => slot.SourceMaterial));
+		Assert.Equal([0, 1], presets[1].ChangedSlots.Select(slot => slot.Slot));
 	}
 
 	[Fact]
@@ -182,8 +203,8 @@ public sealed class MaterialPresetPlanTests
 		// 实测作者的写法：按配色分目录，于是 blue / white 天生就是给人看的名字。
 		static string? PathOf(string name) => name switch
 		{
-			"faceAlt" => "materials/emmalimbover/blue/ekufaceBlue",
-			"bodyAlt" => "materials\\emmalimbover\\blue\\tacblue",
+			"facealt" => "materials/emmalimbover/blue/ekufaceBlue",
+			"bodyalt" => "materials\\emmalimbover\\blue\\tacblue",
 			_ => null,
 		};
 
@@ -199,8 +220,8 @@ public sealed class MaterialPresetPlanTests
 	{
 		static string? PathOf(string name) => name switch
 		{
-			"faceAlt" => "materials/x/blue/faceAlt",
-			"bodyAlt" => "materials/x/white/bodyAlt",
+			"facealt" => "materials/x/blue/facealt",
+			"bodyalt" => "materials/x/white/bodyalt",
 			_ => null,
 		};
 
@@ -212,7 +233,7 @@ public sealed class MaterialPresetPlanTests
 	[Fact]
 	public void Describe_ReturnsNoNameWhenAPathCannotBeResolved()
 	{
-		static string? PathOf(string name) => name == "faceAlt" ? "materials/x/blue/faceAlt" : null;
+		static string? PathOf(string name) => name == "facealt" ? "materials/x/blue/facealt" : null;
 
 		var presets = MaterialPresetPlan.Describe(TwoFamilies(), usedSlots: [0, 1], sourcePathOf: PathOf);
 
