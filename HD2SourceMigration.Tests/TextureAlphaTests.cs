@@ -56,6 +56,59 @@ public sealed class TextureAlphaTests
 		Assert.True(stats.IsMeaningful);
 	}
 
+	// ------------------------------------------------------------------ 没有 alpha 数据
+	//
+	// 2026-12-01 实测（`二阶堂希罗`）：整包 37 个材质的底色 alpha 恒为 13（≈5%、零动态范围）。
+	// 旧判据只排除 `Max ≤ 8`，13 漏了过去 → 被当成"≥95% 透明" → 裙子走 translucent 纯色模板
+	// → 实机是一块平涂半透明的塑料布；而它在 L4D2 里是实心不透明的。
+
+	[Fact]
+	public void AConstantLowAlphaCarriesNoTransparencyInformation()
+	{
+		var stats = TextureAlpha.Measure(BuildRgba(1000, _ => 13));
+
+		Assert.Equal(0, stats.Spread);
+		Assert.False(stats.IsEmpty);                    // 13 > 8，旧的"空"判不出来
+		Assert.False(stats.IsMeaningful);
+		Assert.False(stats.IsUniformlyTranslucent);     // 13 < 26：不是"整体半透明"
+		Assert.True(stats.IsTransparencyUnavailable);   // 新增：这一档算"没有数据"
+		Assert.False(stats.IsEffectivelyTransparent);   // ⇒ 不再走纯色透明材质
+	}
+
+	[Fact]
+	public void AConstantZeroAlphaIsUnavailableToo()
+	{
+		var stats = TextureAlpha.Measure(BuildRgba(1000, _ => 0));
+
+		Assert.True(stats.IsEmpty);
+		Assert.True(stats.IsTransparencyUnavailable);
+		Assert.False(stats.IsEffectivelyTransparent);
+	}
+
+	[Fact]
+	public void AConstantMidAlphaStaysUniformlyTranslucent()
+	{
+		// 玻璃鞋跟那一档（恒 102 = 40% 不透明）必须保住：动态范围 0 但值不低。
+		var stats = TextureAlpha.Measure(BuildRgba(1000, _ => 102));
+
+		Assert.Equal(0, stats.Spread);
+		Assert.False(stats.IsTransparencyUnavailable);
+		Assert.True(stats.IsUniformlyTranslucent);
+		Assert.False(stats.IsEffectivelyTransparent);   // 它不是"几乎全透明"，走的是另一条路
+	}
+
+	[Fact]
+	public void ARealMostlyTransparentMaskStillReachesTheTranslucentRoute()
+	{
+		// 有形状的"几乎全透明"（宝石/星芒那种）仍然该走纯色透明 —— 这条不能被上一条误伤。
+		var stats = TextureAlpha.Measure(BuildRgba(1000, i => i % 50 == 0 ? (byte)255 : (byte)0));
+
+		Assert.Equal(255, stats.Spread);
+		Assert.False(stats.IsTransparencyUnavailable);
+		Assert.True(stats.TransparentShare >= AlphaStats.EffectiveTransparentShareMin);
+		Assert.True(stats.IsEffectivelyTransparent);
+	}
+
 	[Fact]
 	public void ANarrowButWidespreadAlphaIsNotMeaningful()
 	{

@@ -65,11 +65,40 @@ public readonly record struct AlphaStats(byte Min, byte Max, double Coverage)
 	/// 它交给 HD2 的 <c>translucent</c> 模板做成<b>纯色透明</b>（玻璃/塑料观感）。
 	/// </para>
 	/// <para>
-	/// <b>必须排除 <see cref="IsEmpty"/>。</b>"整片 0"是"没有 alpha 数据"，不是"作者要它透明"：
-	/// 前者按隐藏处理，后者才该给透明材质。
+	/// <b>必须排除 <see cref="IsTransparencyUnavailable"/>。</b>"整片 0"是"没有 alpha 数据"，
+	/// 不是"作者要它透明"：前者按不透明处理，后者才该给透明材质。
 	/// </para>
 	/// </summary>
-	public bool IsEffectivelyTransparent => !IsEmpty && TransparentShare >= EffectiveTransparentShareMin;
+	public bool IsEffectivelyTransparent =>
+		!IsTransparencyUnavailable && TransparentShare >= EffectiveTransparentShareMin;
+
+	/// <summary>
+	/// 这片 alpha <b>压根没有透明度信息</b>，因此任何"按 alpha 决定透明"的判定都不该启动。
+	/// <para>
+	/// 两种形态都算：
+	/// </para>
+	/// <list type="number">
+	/// <item><b>整片 ≈0</b>（<see cref="IsEmpty"/>）：VTF 没 alpha 通道，或解码出来就是 0。</item>
+	/// <item>
+	/// <b>整片是同一个低值</b>（动态范围 0、且低于 <see cref="MinimumUniformTranslucentAlpha"/>）：
+	/// 转换工具写出来的常量 alpha。
+	/// <para>
+	/// ⚠️ <b>2026-12-01 实测（`二阶堂希罗`）：整包 37 个材质的底色 alpha 恒为 13</b>（≈5%、零动态范围）。
+	/// 旧判据只排除 <c>Max ≤ 8</c>，于是 13 漏了过去 → <see cref="IsEffectivelyTransparent"/> 成立
+	/// → 裙子（<c>hirocloth2</c>，声明 <c>$translucent 1</c>）走 <c>translucent</c> 纯色模板 →
+	/// 实机是一块**平涂半透明的塑料布**。而它在 L4D2 里是<b>实心不透明</b>的：常量 13 不是设计，
+	/// 是数据问题（一件衣服不可能是 95% 透明）。
+	/// </para>
+	/// </item>
+	/// </list>
+	/// <para>
+	/// 注意这**不改变**任何既有阈值（10% 可见下限、95% 透明、26 常量下限、32 透明像素）：
+	/// 它只是把"常量低 alpha"从"几乎全透明"里摘出来 —— 那一档本来就是 <see cref="IsUniformlyTranslucent"/>
+	/// 注释里判定为"没有不透明信息"的情形，只是这条路当初没接上。
+	/// </para>
+	/// </summary>
+	public bool IsTransparencyUnavailable =>
+		IsEmpty || (Spread < SpreadThreshold && Max < MinimumUniformTranslucentAlpha);
 
 	/// <summary>「几乎全透明」阈值：真正透明的像素（alpha &lt; 32）占比 ≥ 95%。</summary>
 	public const double EffectiveTransparentShareMin = 0.95;
