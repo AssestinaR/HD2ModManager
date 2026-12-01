@@ -355,17 +355,24 @@ public static class SourceSegmentation
 			.Where(group => group.Kind == MeshGroupKind.BodyPart)
 			.ToDictionary(group => group.Region);
 
-		// ① 同一 bodypart 只取默认变体，且尊重 MDL 第 0 项为空（blank = 默认关闭）的语义。
+		// ① 同一 bodypart 的**每个变体都要进来**。
 		//
-		// L4D2 / Source 引擎默认始终选取每个 bodygroup 的第 0 个 submodel：
-		//   · `submodel[0]` 有几何（`SourceModelIndex <= 0`）⇒ 默认开启，只取它并略过同组其余互斥变体；
-		//   · `submodel[0]` 是 0 顶点的空变体（`SourceGeometryBuilder` 已跳过空项，故首个非空变体的
-		//     `SourceModelIndex > 0`，典型如 `faceeffect` 表情符 bodygroup）⇒ 源侧默认关闭，不该并进默认身体，
-		//     **除非**不并会让它所在部位一个三角形都不剩（兜底保住整块身体挂在可切换组里的罕见写法）。
+		// 它们是互斥的替代几何（bodygroup 选项，同一时刻只画一个），但 HD2 的 section 能按段开关，
+		// 所以诚实的翻译是「全部放进来 + 非默认变体默认关掉」，而不是以前那样只留默认变体、
+		// 把其余三角形丢掉 —— 丢掉之后用户永远看不到那些部件（实测`二阶堂希罗`的过膝袜/小裙子/
+		// 战术背心/耳机全是 0 三角形进包）。
+		//
+		// **"默认"的判据是 Source 的规则**：`m_nBody` 初值 0 ⇒ 每个 bodygroup 默认画第 0 个 submodel。
+		// `SourceGeometryBuilder` 会跳过 0 顶点的空项，所以第 0 项为空时，第一个非空变体的
+		// `SourceModelIndex > 0` —— 那一整组都是"源侧默认关闭"。
+		//
+		// 每个变体拿一个 id，三角形 → id 的映射跟着结果出去：写 section 时按 (材质, 变体) 分段，
+		// 于是同一个材质下的两个变体也是**两段**、能分别开关。
 		var keptComponents = new List<MeshGroup>();
-		var skippedByBodyPart = new List<(MeshGroup Chosen, int SkippedCount, int SkippedTriangles)>();
-		var defaultOffCandidates = new List<MeshGroup[]>();
-		var defaultOffSkipped = new List<(string Name, int SkippedTriangles)>();
+		var variantByTriangle = new Dictionary<int, int>();
+		var defaultOffVariants = new HashSet<int>();
+		var variantNotes = new List<string>();
+		var variantId = 0;
 		foreach (var sameBodyPart in groups
 			.Where(group => group.Kind == MeshGroupKind.Component)
 			.GroupBy(group => group.SourceBodyPartIndex))
@@ -373,57 +380,47 @@ public static class SourceSegmentation
 			var ordered = sameBodyPart
 				.OrderBy(group => group.SourceModelIndex)
 				.ThenBy(group => group.Name, StringComparer.Ordinal)
+				.Where(group => group.TriangleCount > 0)
 				.ToArray();
-			var chosen = ordered.FirstOrDefault(group => group.TriangleCount > 0) ?? ordered[0];
-			if (chosen.SourceModelIndex > 0)
-			{
-				defaultOffCandidates.Add(ordered);
+			if (ordered.Length == 0)
 				continue;
+
+			// 第 0 项有几何才是"默认开"；第 0 项为空时整组默认关。
+			var defaultOn = ordered.FirstOrDefault(group => group.SourceModelIndex == 0);
+
+			var defaultOffHere = 0;
+			foreach (var variant in ordered)
+			{
+				var id = variantId++;
+				foreach (var triangle in variant.TriangleIndices)
+					variantByTriangle[triangle] = id;
+
+				if (!ReferenceEquals(variant, defaultOn))
+				{
+					defaultOffVariants.Add(id);
+					defaultOffHere++;
+				}
+
+				Place(variant.TriangleIndices, variant.Region);
 			}
 
-			keptComponents.Add(chosen);
-			Place(chosen.TriangleIndices, chosen.Region);
+			if (defaultOn is not null)
+				keptComponents.Add(defaultOn);
 
-			var dropped = ordered.Where(group => !ReferenceEquals(group, chosen) && group.TriangleCount > 0).ToArray();
-			if (dropped.Length != 0)
-				skippedByBodyPart.Add((chosen, dropped.Length, dropped.Sum(group => group.TriangleCount)));
+			var partName = ordered[0].Name;
+			var separator = partName.IndexOf('|');
+			if (separator > 0)
+				partName = partName[..separator];
+			variantNotes.Add($"{partName}（{ordered.Length} 个变体，默认关 {defaultOffHere} 个）");
 		}
 
-		// 第二遍检查"默认关闭"（submodel[0] 为 blank）的组：只在目标部位完全为空时才补位。
-		foreach (var ordered in defaultOffCandidates)
-		{
-			var chosen = ordered.FirstOrDefault(group => group.TriangleCount > 0) ?? ordered[0];
-			var regionIsEmpty = !merged.TryGetValue(chosen.Region, out var existing) || existing.Count == 0;
-			if (!regionIsEmpty)
-			{
-				defaultOffSkipped.Add((chosen.Name, ordered.Sum(group => group.TriangleCount)));
-				continue;
-			}
-
-			keptComponents.Add(chosen);
-			Place(chosen.TriangleIndices, chosen.Region);
-
-			var dropped = ordered.Where(group => !ReferenceEquals(group, chosen) && group.TriangleCount > 0).ToArray();
-			if (dropped.Length != 0)
-				skippedByBodyPart.Add((chosen, dropped.Length, dropped.Sum(group => group.TriangleCount)));
-		}
-
-		// 说明合并成摘要：一句"放弃了哪些互斥变体"，一句"略过了哪些默认关闭的开关"，一句"补出了哪些部位"。
-		if (skippedByBodyPart.Count != 0)
+		if (variantNotes.Count != 0)
 		{
 			notes.Add(
-				$"{skippedByBodyPart.Count} 个可切换部件只并入了默认变体（共放弃 {skippedByBodyPart.Sum(item => item.SkippedTriangles)} 个三角形）："
-				+ string.Join("、", skippedByBodyPart.Select(item => item.Chosen.Name))
-				+ "。同一 bodypart 的变体在源侧互斥（同时画出来会重影），一个 Unit 里只能放一个；"
-				+ "要另一套变体就换变体重转。");
-		}
-
-		if (defaultOffSkipped.Count != 0)
-		{
-			notes.Add(
-				$"{defaultOffSkipped.Count} 个可切换部件在源侧默认关闭（MDL 第 0 项为空变体，共略过 {defaultOffSkipped.Sum(item => item.SkippedTriangles)} 个三角形）："
-				+ string.Join("、", defaultOffSkipped.Select(item => item.Name))
-				+ "。如需并入，请用 --components 指定该部件名。");
+				$"{variantNotes.Count} 个可切换部件已全部并入（不再丢变体）："
+				+ string.Join("、", variantNotes)
+				+ "。每个变体是独立的 section，源侧默认关闭的那些已标成默认关 —— "
+				+ "要显示它们请在组件开关里打开，而不是重转。");
 		}
 
 		// "补出来的部位" = 收到了三角形、但源侧没有任何固定 bodypart 落在那一区域。
@@ -465,7 +462,12 @@ public static class SourceSegmentation
 				});
 		}
 
-		return new MergeResult(result, notes) { KeptComponents = keptComponents };
+		return new MergeResult(result, notes)
+		{
+			KeptComponents = keptComponents,
+			VariantByTriangle = variantByTriangle,
+			DefaultOffVariants = defaultOffVariants,
+		};
 	}
 
 	/// <summary><see cref="MergeComponentsIntoBodyParts"/> 的结果。</summary>
@@ -475,5 +477,21 @@ public static class SourceSegmentation
 	{
 		/// <summary>实际并入默认身体的可切换部件（供 bodygroup section 开关推导使用）。</summary>
 		public IReadOnlyList<MeshGroup> KeptComponents { get; init; } = [];
+
+		/// <summary>
+		/// 三角形 → <b>变体 id</b>。只有"可切换部件"的三角形在这里；默认身体部分的三角形没有条目。
+		/// <para>
+		/// 写 section 时按 <c>(材质, 变体)</c> 分段，于是同一个材质下的两个变体也是两段、能分别开关 ——
+		/// 这是"把变体都放进来"能成立的前提（只按材质分会把它们并成一段，开关就只能一起动）。
+		/// </para>
+		/// </summary>
+		public IReadOnlyDictionary<int, int> VariantByTriangle { get; init; } =
+			new Dictionary<int, int>();
+
+		/// <summary>
+		/// <b>源侧默认关闭</b>的变体 id。判据是 Source 的规则：<c>m_nBody</c> 初值 0，
+		/// 所以只有 <c>SourceModelIndex == 0</c> 的那个变体默认可见；第 0 项为空时整组都默认关。
+		/// </summary>
+		public IReadOnlySet<int> DefaultOffVariants { get; init; } = new HashSet<int>();
 	}
 }

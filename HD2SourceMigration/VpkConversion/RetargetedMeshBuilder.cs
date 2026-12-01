@@ -26,7 +26,9 @@ public static class RetargetedMeshBuilder
 		MeshGroup group,
 		SourceGeometry geometry,
 		RetargetResult result,
-		UnitTransformInfo avatarTransformInfo)
+		UnitTransformInfo avatarTransformInfo,
+		IReadOnlyDictionary<int, int>? variantByTriangle = null,
+		IReadOnlySet<int>? defaultOffVariants = null)
 	{
 		ArgumentNullException.ThrowIfNull(group);
 		ArgumentNullException.ThrowIfNull(geometry);
@@ -48,18 +50,25 @@ public static class RetargetedMeshBuilder
 				source, result, avatarTransformInfo, result.Output[group.VertexIndices[i]], fingerWeights);
 		}
 
-		// 三角形按**源材质**分段。源侧归属来自 SourceTriangle.MaterialIndex，是数据不是猜的。
-		// 一条三角形可能不多不少属于一个材质，所以这里不会重复计入。
-		var byMaterial = new Dictionary<int, List<(int A, int B, int C)>>();
-		var materialOrder = new List<int>();
+		// 三角形按 **(源材质, 变体)** 分段：
+		//   · 材质来自 `SourceTriangle.MaterialIndex`，是数据不是猜的；
+		//   · 变体来自 bodygroup 的 submodel 下标 —— 同一材质下的两个变体必须分成两段，
+		//     否则它们会并成一段，section 开关就只能一起动（而源侧它们是互斥的替代几何）。
+		var byKey = new Dictionary<(int Material, int Variant), List<(int A, int B, int C)>>();
+		var keyOrder = new List<(int Material, int Variant)>();
 		foreach (var triangleIndex in group.TriangleIndices)
 		{
 			var triangle = geometry.Triangles[triangleIndex];
-			if (!byMaterial.TryGetValue(triangle.MaterialIndex, out var bucket))
+			var variant = variantByTriangle is not null
+				&& variantByTriangle.TryGetValue(triangleIndex, out var variantId)
+					? variantId
+					: -1;
+			var key = (triangle.MaterialIndex, variant);
+			if (!byKey.TryGetValue(key, out var bucket))
 			{
 				bucket = [];
-				byMaterial[triangle.MaterialIndex] = bucket;
-				materialOrder.Add(triangle.MaterialIndex);
+				byKey[key] = bucket;
+				keyOrder.Add(key);
 			}
 
 			// ⚠️ **绕序在这里翻转：交换后两个下标。**
@@ -82,7 +91,7 @@ public static class RetargetedMeshBuilder
 		// （背离质心的比例只有 20.9%），而绕序已经翻成朝外 —— 法线与绕序矛盾。
 		// 根源是重定向里含镜像（L4D2 与 HD2 的坐标系手性不同），而 `TransformNormal`
 		// 用旋转部直接搬法线，对镜像不免疫；`final_normals` 从**最终几何**推法线，所以免疫。
-		var normals = ComputeFinalNormals(group, geometry, result, byMaterial);
+		var normals = ComputeFinalNormals(group, geometry, result, byKey.Values);
 		for (var i = 0; i < vertices.Length; i++)
 		{
 			var sourceIndex = group.VertexIndices[i];
@@ -95,8 +104,11 @@ public static class RetargetedMeshBuilder
 				influencesByVertex[i]);
 		}
 
-		var sections = materialOrder
-			.Select(material => new RetargetedSection(material, byMaterial[material]))
+		var sections = keyOrder
+			.Select(key => new RetargetedSection(
+				key.Material,
+				byKey[key],
+				key.Variant >= 0 && defaultOffVariants is not null && defaultOffVariants.Contains(key.Variant)))
 			.ToArray();
 
 		return new RetargetedMesh(vertices, sections);
@@ -201,7 +213,7 @@ public static class RetargetedMeshBuilder
 		MeshGroup group,
 		SourceGeometry geometry,
 		RetargetResult result,
-		Dictionary<int, List<(int A, int B, int C)>> byMaterial)
+		IEnumerable<List<(int A, int B, int C)>> buckets)
 	{
 		var count = group.VertexIndices.Count;
 		var sourcePositions = new Vec3[count];
@@ -219,7 +231,7 @@ public static class RetargetedMeshBuilder
 
 		var accumulated = new Vec3[count];
 		var weights = new double[count];
-		foreach (var bucket in byMaterial.Values)
+		foreach (var bucket in buckets)
 		{
 			foreach (var (a, b, c) in bucket)
 			{

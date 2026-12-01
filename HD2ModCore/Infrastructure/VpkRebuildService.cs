@@ -465,6 +465,15 @@ public static class VpkRebuildService
 			if (SectionalPatchManifestFile.Rebuild(modDirectory, DateTimeOffset.UtcNow, previousManifest) is null)
 				notes.Add("没能重写 `patches.json`：材质选项的名字/顺序可能显示不出来。");
 
+			// ⑤d 源侧"默认关"的 bodygroup 变体：把它们的 section 按**初值**写进 wardrobe.json。
+			// 这些变体现在也进包了（以前直接丢），所以必须默认不画，否则它们会同时冒出来。
+			if (await VpkModWardrobeService
+				.SeedDefaultDisabledAsync(modDirectory, cancellationToken)
+				.ConfigureAwait(false) is { } seeded)
+			{
+				notes.Add(seeded);
+			}
+
 			// ⑥ 物理参数容器：转换阶段刻意不嵌（会让受管步骤记账错位），这里才是它该来的地方。
 			onStage?.Invoke("正在写入物理参数…");
 			notes.Add(await VpkPhysBoneEmbedder.RunAsync(executable, modDirectory, cancellationToken).ConfigureAwait(false));

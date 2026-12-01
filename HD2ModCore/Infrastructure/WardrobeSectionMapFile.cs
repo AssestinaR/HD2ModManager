@@ -209,6 +209,10 @@ public static class WardrobeSectionMapFile
 				// 逐节的名字优先（能分开"同一张底色上的三个部件"），退回按材质 id 的通用名字。
 				SourceMaterial = LookupSectionName(sectionNames, fileId, index, materialId)
 					?? LookupMaterialName(materialNames, materialId),
+				// 源侧默认关闭的变体：写出去，供 wardrobe.json 取初值（见 SeedDefaultDisabledAsync）。
+				DefaultDisabled = LookupSectionDefaultDisabled(sectionNames, fileId, index, materialId)
+					? true
+					: null,
 			});
 		}
 
@@ -378,6 +382,35 @@ public static class WardrobeSectionMapFile
 		var expected = NormalizeNameKey(candidate.MaterialId);
 		var actual = NormalizeNameKey(NormalizeMaterialId(materialId));
 		return string.Equals(expected, actual, StringComparison.Ordinal) ? candidate.Name.Trim() : null;
+	}
+
+	/// <summary>这一节是不是"源侧默认关闭"（只有名字与材质 id 都对得上才采信，理由同 <see cref="LookupSectionName"/>）。</summary>
+	private static bool LookupSectionDefaultDisabled(
+		IReadOnlyDictionary<string, IReadOnlyList<WardrobeSectionSourceName>>? sectionNames,
+		string fileId,
+		int index,
+		ulong materialId)
+	{
+		if (sectionNames is null || sectionNames.Count == 0 || materialId == 0)
+			return false;
+		IReadOnlyList<WardrobeSectionSourceName>? names = null;
+		foreach (var (key, value) in sectionNames)
+		{
+			if (string.Equals(NormalizeNameKey(key), NormalizeNameKey(fileId), StringComparison.Ordinal))
+			{
+				names = value;
+				break;
+			}
+		}
+
+		if (names is null || index < 0 || index >= names.Count)
+			return false;
+		var candidate = names[index];
+		if (candidate is null || !candidate.DefaultDisabled)
+			return false;
+		var expected = NormalizeNameKey(candidate.MaterialId);
+		var actual = NormalizeNameKey(NormalizeMaterialId(materialId));
+		return string.Equals(expected, actual, StringComparison.Ordinal);
 	}
 
 	/// <summary>材质 ID 统一成 16 位小写 hex、不带 0x；解析不出来（全零）时写成 none。</summary>

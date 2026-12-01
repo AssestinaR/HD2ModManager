@@ -65,6 +65,16 @@ public sealed record WardrobeSectionMapEntry(
 
 	/// <summary>源侧材质裸名（不含目录与扩展名）。旧表没有这一项，所以可为空。</summary>
 	public string? SourceMaterial { get; init; }
+
+	/// <summary>
+	/// 这一段是**源侧默认关闭**的可切换部件变体（bodygroup 的非默认 submodel）。
+	/// <para>
+	/// 只在为 <c>true</c> 时写进 JSON（旧表没有这一项 ⇒ <c>null</c> ⇒ 一切照旧）。
+	/// 用途是给 <c>wardrobe.json</c> 一个**初值**：这些 section 进包了、但默认不画，
+	/// 用户在组件开关里打开即可 —— 见 <c>VpkModWardrobeService.SeedDefaultDisabledAsync</c>。
+	/// </para>
+	/// </summary>
+	public bool? DefaultDisabled { get; init; }
 }
 
 /// <summary>
@@ -81,7 +91,14 @@ public sealed record WardrobeSectionMapEntry(
 /// 逐节记录才能把三个部件分开。
 /// </para>
 /// </summary>
-public sealed record WardrobeSectionSourceName(string Name, string MaterialId);
+public sealed record WardrobeSectionSourceName(string Name, string MaterialId)
+{
+	/// <summary>
+	/// 这一节是源侧**默认关闭**的可切换部件变体（bodygroup 的非默认 submodel）。
+	/// 转换器（<c>SourceSegmentation.MergeResult.DefaultOffVariants</c>）算出它，一路带到 <c>sections.json</c>。
+	/// </summary>
+	public bool DefaultDisabled { get; init; }
+}
 
 /// <summary>
 /// 一个 unit 的 section 表。`LodConsistent` 为假时只保留与 LOD0 节数相同的 LOD。

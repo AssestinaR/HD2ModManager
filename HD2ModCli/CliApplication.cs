@@ -4154,6 +4154,10 @@ public static class CliApplication
 		// 就不再是结论（部位是有的，只是没长在固定 bodypart 里），留着会让通知里出现
 		// 六条自相矛盾的告警。
 		var segmentationNotes = new List<string>();
+		// bodygroup 变体 → section 分段。只有 merge 那条路会给（其它模式把每个部件当独立 Unit，
+		// 变体天然分开，不需要按段再分一次）。
+		IReadOnlyDictionary<int, int>? variantByTriangle = null;
+		IReadOnlySet<int>? defaultOffVariants = null;
 		if (string.IsNullOrWhiteSpace(wanted) || wanted.Equals("merge", StringComparison.OrdinalIgnoreCase))
 		{
 			// 传 `split.VertexRegions`：按**三角形**归位，而不是整组取主导区域。
@@ -4164,6 +4168,8 @@ public static class CliApplication
 			segmentationNotes.AddRange(merged.Notes);
 			selected = merged.Groups;
 			bodyGroupSwitchCandidates = merged.KeptComponents;
+			variantByTriangle = merged.VariantByTriangle;
+			defaultOffVariants = merged.DefaultOffVariants;
 		}
 		else if (wanted.Equals("none", StringComparison.OrdinalIgnoreCase))
 		{
@@ -4279,6 +4285,9 @@ public static class CliApplication
 			cutoutGeometryMaterials: ResolveCutoutGeometryMaterials(options),
 			idNamespace: ResolveIdNamespace(options),
 			mergeHeadIntoTorso: MergeHeadIntoArmour(invocation.Options),
+			// bodygroup 变体：让同一个材质下的不同变体各成一段，并把非默认变体标成"默认关"。
+			variantByTriangle: variantByTriangle,
+			defaultOffVariants: defaultOffVariants,
 				onProgress: ReportAssembleProgress).ConfigureAwait(false);
 
 		if (segmentationNotes.Count != 0)
@@ -4319,7 +4328,10 @@ public static class CliApplication
 								source.MaterialName,
 								source.MaterialId == 0
 									? string.Empty
-									: "0x" + source.MaterialId.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)))
+									: "0x" + source.MaterialId.ToString("x16", System.Globalization.CultureInfo.InvariantCulture))
+							{
+								DefaultDisabled = source.DefaultDisabled,
+							})
 							.ToArray(),
 						StringComparer.OrdinalIgnoreCase);
 

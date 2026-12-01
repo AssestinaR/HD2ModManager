@@ -238,8 +238,69 @@ public sealed class VpkModWardrobeService
 		}
 	}
 
-	public static async Task WriteAsync(string modDirectory, VpkWardrobeFile file, CancellationToken cancellationToken = default)
+	/// <summary>
+	/// 把 <c>sections.json</c> 里标了 <c>defaultDisabled</c> 的 section 作为**初值**写进 <c>wardrobe.json</c>。
+	/// <para>
+	/// <b>为什么需要这一步。</b>源侧的 bodygroup 有"默认关"的变体（<c>m_nBody</c> 初值 0 只画第 0 个），
+	/// 我们把它们<b>也导进来了</b>（以前直接丢），所以必须让它们默认不画 —— 否则一次重建之后
+	/// 过膝袜/小裙子/背心会全部同时冒出来。
+	/// </para>
+	/// <para>
+	/// <b>只对"状态里还没有条目的 unit"生效。</b><c>Disabled</c> 是 deny 列表，"有这个 unit"就等于
+	/// "用户动过它"。动过的 unit 一律不碰：那是用户的选择，重建不该覆盖。
+	/// </para>
+	/// </summary>
+	/// <returns>写进去了就返回一句给用户看的说明；没变化/没数据返回 <c>null</c>。</returns>
+	public static async Task<string?> SeedDefaultDisabledAsync(string modDirectory, CancellationToken cancellationToken = default)
 	{
+		var sections = await ReadSectionMapAsync(modDirectory, cancellationToken).ConfigureAwait(false);
+		if (sections is null)
+			return null;
+
+		var wanted = new Dictionary<string, SortedSet<int>>(StringComparer.Ordinal);
+		foreach (var unit in sections.Units)
+		{
+			foreach (var section in unit.Sections)
+			{
+				if (section.DefaultDisabled != true)
+					continue;
+				if (!wanted.TryGetValue(unit.FileId, out var indices))
+					wanted[unit.FileId] = indices = [];
+				indices.Add(section.Index);
+			}
+		}
+
+		if (wanted.Count == 0)
+			return null;
+
+		var file = await ReadAsync(modDirectory, cancellationToken).ConfigureAwait(false);
+		var disabled = file.State.Disabled.ToDictionary(
+			pair => pair.Key,
+			pair => pair.Value.ToHashSet(),
+			StringComparer.Ordinal);
+
+		var changed = new List<string>();
+		foreach (var (unit, indices) in wanted)
+		{
+			if (disabled.ContainsKey(unit))
+				continue;   // 用户动过这个 unit，交给用户
+			disabled[unit] = indices.ToHashSet();
+			changed.Add(unit);
+		}
+
+		if (changed.Count == 0)
+			return null;
+
+		var state = new VpkWardrobeState(disabled.ToDictionary(
+			pair => pair.Key,
+			pair => (IReadOnlyCollection<int>)pair.Value.Order().ToArray(),
+			StringComparer.Ordinal));
+		await WriteAsync(modDirectory, file with { State = state }, cancellationToken).ConfigureAwait(false);
+		return $"源侧默认关闭的部件已按初值写进 wardrobe.json（{changed.Count} 个 unit）——"
+			+ "它们在游戏里默认不画，要显示请在组件开关里打开。";
+	}
+
+	public static async Task WriteAsync(string modDirectory, VpkWardrobeFile file, CancellationToken cancellationToken = default)	{
 		ArgumentNullException.ThrowIfNull(file);
 		var path = GetStatePath(modDirectory);
 		var payload = new

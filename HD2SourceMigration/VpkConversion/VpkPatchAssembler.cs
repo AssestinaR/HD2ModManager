@@ -91,7 +91,18 @@ public sealed record VpkRegistryPiece(uint Body, uint Slot, uint PieceType, bool
 /// <c>C_White_A</c>。只按 id 反查名字，"关猫耳"会连尾巴一起关；逐节记才能把它们分开。
 /// </para>
 /// </summary>
-public sealed record VpkSectionSource(string MaterialName, ulong MaterialId);
+public sealed record VpkSectionSource(string MaterialName, ulong MaterialId)
+{
+	/// <summary>
+	/// 这一段是**源侧默认关闭**的可切换部件变体（bodygroup 的非默认 submodel）。
+	/// <para>
+	/// 它进包是为了"能打开"，默认必须是关的 —— 源头是 <see cref="SourceSegmentation"/> 的
+	/// <c>DefaultOffVariants</c>，去向是 <c>sections.json</c> 的 <c>defaultDisabled</c>
+	/// 与 mod 的 <c>wardrobe.json</c>。
+	/// </para>
+	/// </summary>
+	public bool DefaultDisabled { get; init; }
+}
 
 /// <summary>
 /// 一个部件的产出记录。
@@ -468,6 +479,10 @@ public sealed class VpkPatchAssembler
 		// 材质预设（mdl 的 skin family 表，由调用方从**队列里的模型**算好，见 MaterialPresetPlan）。
 		// 非空且这次转换没有 Unit 时，材质会被拆成"一个预设一个 patch"。
 		IReadOnlyList<MaterialPreset>? materialPresets = null,
+		// bodygroup 变体 → section 分段（见 SourceSegmentation.MergeResult 的两个同名字段）。
+		// 给了它，同一个材质下的不同变体会各成一段，并且非默认变体带上"默认关"标记。
+		IReadOnlyDictionary<int, int>? variantByTriangle = null,
+		IReadOnlySet<int>? defaultOffVariants = null,
 		Action<string, int, int>? onProgress = null)
 	{
 		ArgumentNullException.ThrowIfNull(plans);
@@ -529,8 +544,7 @@ public sealed class VpkPatchAssembler
 		var materialSession = new CanonicalPatchSession();
 		// 材质预设：一个预设一个 session（见参数 materialPresets）。单族模型时这里是空的，
 		// 走上面那条 `materialSession` 的老路 —— 老包的行为逐字节不变。
-		var presetSessions = new List<(MaterialPreset Preset, CanonicalPatchSession Session)>();
-		var materialCount = 0;
+		var presetSessions = new List<(MaterialPreset Preset, CanonicalPatchSession Session)>();		var materialCount = 0;
 		var textureCount = 0;
 		var materialOutcomes = new List<VpkMaterialOutcome>();
 		var textureOutcomes = new List<VpkTextureOutcome>();
@@ -718,7 +732,8 @@ public sealed class VpkPatchAssembler
 		Parallel.For(0, effectivePlans.Count, VpkParallel.Options, planIndex =>
 		{
 			var plan = effectivePlans[planIndex];
-			var mesh = RetargetedMeshBuilder.Build(plan.Group, geometry!, retarget!, transformInfo!);
+			var mesh = RetargetedMeshBuilder.Build(
+				plan.Group, geometry!, retarget!, transformInfo!, variantByTriangle, defaultOffVariants);
 			// 裙摆离体清空（默认关）。见 SkirtClearance：那片布 64% 刚性蒙在 hips 上，
 			// 运行时没有任何杠杆能推动它，只能在几何上把它偏出来。
 			if (skirtClearanceAmount > 0)
@@ -1782,7 +1797,10 @@ public sealed class VpkPatchAssembler
 
 			sources.Add(new VpkSectionSource(
 				StemOf(sourceMaterialNames[index]),
-				materialIdsBySourceMaterial.TryGetValue(index, out var id) ? id : 0UL));
+				materialIdsBySourceMaterial.TryGetValue(index, out var id) ? id : 0UL)
+			{
+				DefaultDisabled = section.DefaultDisabled,
+			});
 		}
 
 		return sources;

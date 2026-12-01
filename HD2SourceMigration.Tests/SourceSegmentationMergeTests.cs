@@ -195,8 +195,10 @@ public sealed class SourceSegmentationMergeTests
 	/// 同一 bodypart 的两个变体互斥：merged 里只能有一个，另一个必须被明确报出来。
 	/// </summary>
 	[Fact]
-	public void Merge_KeepsOnlyDefaultVariantOfOneBodyPart()
+	public void Merge_KeepsEveryVariantOfOneBodyPartAndMarksTheNonDefaultOnes()
 	{
+		// 以前只留默认变体、其余三角形直接丢；现在全都进包，非默认的标"默认关"。
+		// 丢掉的后果很具体：实测`二阶堂希罗`的过膝袜/小裙子/战术背心/耳机全是 0 三角形进包。
 		var model = Model(
 			BodyPart("head", "head.smd"),
 			BodyPart("Base", "body.smd"),
@@ -212,10 +214,12 @@ public sealed class SourceSegmentationMergeTests
 		Assert.Equal(2, split.Components.Count(group => group.Name == "口罩"));
 
 		var merge = SourceSegmentation.MergeComponentsIntoBodyParts(geometry, split.Groups);
-		Assert.Equal(4 + 6, merge.Groups.Single(group => group.Region == BodyRegion.Head).TriangleCount);
+		Assert.Equal(4 + 6 + 20, merge.Groups.Single(group => group.Region == BodyRegion.Head).TriangleCount);
 		Assert.Contains(merge.Notes, note => note.Contains("口罩", StringComparison.Ordinal));
-		// 变体 20 个三角形一个都不该并进去，也不能凭空丢掉不报。
-		Assert.DoesNotContain(merge.Groups.SelectMany(group => group.TriangleIndices), index => index >= 20);
+		// 变体 20 个三角形也在，但它的变体 id 被标成默认关。
+		Assert.Contains(merge.Groups.SelectMany(group => group.TriangleIndices), index => index >= 20);
+		Assert.Single(merge.DefaultOffVariants);
+		Assert.Equal(26, merge.VariantByTriangle.Count);
 	}
 
 	/// <summary>没有可切换部件时，merge 就是原样的七份本体（不能凭空多出或少掉部位）。</summary>
@@ -290,13 +294,15 @@ public sealed class SourceSegmentationMergeTests
 		Assert.Equal(
 			new[] { BodyRegion.LeftLeg, BodyRegion.RightLeg },
 			splitByRegion.Groups.Select(group => group.Region).ToArray());
-		Assert.Equal(2, splitByRegion.Groups[0].TriangleCount);
-		Assert.Equal(2, splitByRegion.Groups[1].TriangleCount);
 
-		// 三角形一个都不能丢：被放弃的那个变体只有 1 个三角形，剩下 4 个都要在。
+		// **两个变体的三角形都在**（以前会丢掉非默认变体）：共 5 个，一个都不能少。
 		var placed = splitByRegion.Groups.SelectMany(group => group.TriangleIndices).ToArray();
-		Assert.Equal(4, placed.Length);
-		Assert.Equal(4, placed.Distinct().Count());
+		Assert.Equal(5, placed.Length);
+		Assert.Equal(5, placed.Distinct().Count());
+
+		// 非默认变体（modelIndex 1）被标成默认关，且它确实有三角形映射。
+		Assert.Single(splitByRegion.DefaultOffVariants);
+		Assert.Equal(5, splitByRegion.VariantByTriangle.Count);
 	}
 
 	/// <summary>
@@ -308,8 +314,10 @@ public sealed class SourceSegmentationMergeTests
 	/// </para>
 	/// </summary>
 	[Fact]
-	public void Merge_SkipsDefaultOffBodyGroup_WhenSubmodelZeroIsBlankAndHostRegionHasGeometry()
+	public void Merge_KeepsDefaultOffBodyGroupAndMarksEveryVariantDefaultDisabled()
 	{
+		// `submodel[0]` 为空（blank）的组：源侧默认不画，但**几何要进包**，
+		// 只是每个变体都标成默认关 —— 用户想打开时在组件开关里打开。
 		var model = Model(
 			BodyPart("head", "head.smd"),
 			BodyPart("Base", "body.smd"),
@@ -325,10 +333,12 @@ public sealed class SourceSegmentationMergeTests
 		var (split, _) = Split(model, geometry);
 		var merge = SourceSegmentation.MergeComponentsIntoBodyParts(geometry, split.Groups, split.VertexRegions);
 
-		Assert.Equal(4, merge.Groups.Single(group => group.Region == BodyRegion.Head).TriangleCount);
+		// 4（head）+ 6 + 8（两个变体）全在。
+		Assert.Equal(4 + 6 + 8, merge.Groups.Single(group => group.Region == BodyRegion.Head).TriangleCount);
+		// 没有"默认开"的变体 ⇒ KeptComponents 为空，但两个变体都标默认关。
 		Assert.Empty(merge.KeptComponents);
-		Assert.Contains(merge.Notes, note => note.Contains("faceeffect", StringComparison.Ordinal)
-			&& note.Contains("默认关闭", StringComparison.Ordinal));
+		Assert.Equal(2, merge.DefaultOffVariants.Count);
+		Assert.Contains(merge.Notes, note => note.Contains("faceeffect", StringComparison.Ordinal));
 	}
 
 	/// <summary>
@@ -336,8 +346,10 @@ public sealed class SourceSegmentationMergeTests
 	/// 即使可切换组第 0 项为空也必须补位，防止整块身体消失。
 	/// </summary>
 	[Fact]
-	public void Merge_RescuesDefaultOffBodyGroup_WhenSkippingWouldLeaveRegionEmpty()
+	public void Merge_FillsTheRegionEvenWhenTheOnlyProviderIsDefaultOff()
 	{
+		// 整块身体挂在"默认关"的可切换组里（罕见写法）：几何必须进来，否则那个部位直接消失。
+		// 现在不再需要"补位"这一步 —— 所有变体本来就都进包，只是标成默认关。
 		var model = Model(
 			BodyPart("head", "head.smd"),
 			BodyPart("body_toggle", string.Empty, "body.smd"));
@@ -352,7 +364,9 @@ public sealed class SourceSegmentationMergeTests
 		var byRegion = merge.Groups.ToDictionary(group => group.Region);
 		Assert.True(byRegion.ContainsKey(BodyRegion.Chest));
 		Assert.Equal(10, byRegion[BodyRegion.Chest].TriangleCount);
-		Assert.Single(merge.KeptComponents);
+		// 它是"默认关"的：打开组件开关才会显示（以前是强行当成默认开）。
+		Assert.Single(merge.DefaultOffVariants);
+		Assert.Empty(merge.KeptComponents);
 	}
 }
 

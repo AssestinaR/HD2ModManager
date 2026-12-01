@@ -32,7 +32,17 @@ public sealed record RetargetedVertex(
 /// </summary>
 /// <param name="SourceMaterialIndex">源模型的材质下标（索引进 <c>SourceModelDocument.MaterialPaths</c>）。</param>
 /// <param name="Triangles">本段三角形，下标已压缩到本份几何的顶点表内。</param>
-public sealed record RetargetedSection(int SourceMaterialIndex, IReadOnlyList<(int A, int B, int C)> Triangles);
+/// <param name="DefaultDisabled">
+/// 这一段是**源侧默认关闭**的可切换部件（bodygroup 的非默认变体）。
+/// <para>
+/// 它们进包是为了"能打开"，但默认必须是关的 —— 源侧 <c>m_nBody</c> 初值 0，只画第 0 个变体。
+/// 打开方式见 <c>sections.json</c> 的 <c>defaultDisabled</c> 与 mod 的 <c>wardrobe.json</c>。
+/// </para>
+/// </param>
+public sealed record RetargetedSection(
+	int SourceMaterialIndex,
+	IReadOnlyList<(int A, int B, int C)> Triangles,
+	bool DefaultDisabled = false);
 
 /// <summary>一份待写成 Unit 的几何。顶点已经按本份压缩过（下标 0..N-1），三角形按源材质分段。</summary>
 public sealed record RetargetedMesh(
