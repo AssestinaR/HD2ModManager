@@ -260,7 +260,8 @@ namespace HD2ModManager.ViewModels
                 storagePaths,
                 SettingsService.GetGameDataFolder,
                 informationCenter,
-                optionActivations: optionActivations);
+                optionActivations: optionActivations,
+                effectiveLowPollutionMode: SettingsService.GetEffectiveLowPollutionMode);
             _deploymentCoordinator.StatusChanged += OnDeploymentStatusChanged;
             _profileService.ActiveProfileDeploymentRequired += (_, _) => _deploymentCoordinator.NotifyActiveProfileChanged();
             _profileService.ActiveProfileDeactivationRequired += (_, _) => _ = _deploymentCoordinator.DeactivateAsync();
