@@ -61,7 +61,8 @@ public sealed class CanonicalStreamContractCompiler
 		}
 
 		// The fallback mirrors the SDK writer's new-stream profile. In particular its
-		// SetupRawMeshComponents writes UVs as vec2_float (Format 1), not vec2_half.
+		// SetupRawMeshComponents normally writes UVs as vec2_float (Format 1).
+		// Some authored shaders use the other two lanes as material inputs.
 		var formats = UnitStreamAbiProfiles.GetCanonicalWriterProfile(target) == UnitStreamAbiProfileKind.LegacyPre10800438
 			? new SdkFormatProfile(4, 2, 26, 1, 24, 31)
 			: new SdkFormatProfile(4, 2, 30, 1, 28, 35);
@@ -74,6 +75,12 @@ public sealed class CanonicalStreamContractCompiler
 		// when the source has fewer of them, then add any channels required by the
 		// source geometry.
 		var uvCount = Math.Max(sourceUvCount, targetUvCount);
+		var wideUvIndices = allComponents
+			.Where(component => component.Type == 4 && IsWideUv(component.FormatName))
+			.Select(component => component.Index)
+			.Concat(template.Components.Where(component => component.Type == 4 && IsWideUv(component.FormatName))
+				.Select(component => component.Index))
+			.ToHashSet();
 		var indexGroups = allComponents.Where(component => component.Type == 6).Select(component => component.Index).ToArray();
 		var isSkinned = indexGroups.Length != 0;
 		var boneIndexGroups = isSkinned ? indexGroups.Max() + 1 : 0u;
@@ -89,7 +96,10 @@ public sealed class CanonicalStreamContractCompiler
 		components.Add(Component(0, "position", formats.Position, "vec3_float", 0, 12));
 		if (allComponents.Any(component => component.Type == 1) || template.Components.Any(component => component.Type == 1))
 			components.Add(Component(1, "normal", formats.Normal, "unk_normal", 0, 4));
-		for (var index = 0u; index < uvCount; index++) components.Add(Component(4, "uv", formats.Uv, "vec2_float", index, 8));
+		for (var index = 0u; index < uvCount; index++)
+			components.Add(wideUvIndices.Contains(index)
+				? Component(4, "uv", 3, "vec4_float", index, 16)
+				: Component(4, "uv", formats.Uv, "vec2_float", index, 8));
 		if (isSkinned)
 		{
 			if (!allComponents.Any(component => component.Type == 7 && component.Index == 0))
@@ -107,6 +117,8 @@ public sealed class CanonicalStreamContractCompiler
 			Components = components
 		};
 	}
+
+	private static bool IsWideUv(string formatName) => formatName is "vec3_float" or "vec4_float" or "vec4_half";
 
 	private static bool CoversAllFinalSemantics(
 		UnitStreamInfo contract,

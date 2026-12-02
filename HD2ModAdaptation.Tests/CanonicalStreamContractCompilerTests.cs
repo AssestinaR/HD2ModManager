@@ -91,7 +91,7 @@ public sealed class CanonicalStreamContractCompilerTests
 			{
 				Components = target.Streams[0].Components.Select(component => new UnitVertexComponentValue(
 					component.Type, component.TypeName, component.Format, component.FormatName, component.Index,
-					component.Type is 0 or 1 or 4 or 7 ? [0f, 0f, 0f, 0f] : [],
+					component.Type switch { 0 or 1 => [0f, 0f, 0f], 4 => [0f, 0f], 7 => [0f, 0f, 0f, 0f], _ => [] },
 					component.Type == 6 ? [0u, 0u, 0u, 0u] : [], [])).ToArray()
 			}).ToArray()
 		};
@@ -107,6 +107,37 @@ public sealed class CanonicalStreamContractCompilerTests
 			Assert.Equal("vec2_float", component.FormatName);
 			Assert.Equal(8u, component.Size);
 		});
+	}
+
+	[Fact]
+	public void Compile_FallbackPreservesAllFourAuthoredUvComponents()
+	{
+		var target = Target();
+		var raw = Raw(0, 3);
+		float[] authored = [.1f, .25f, -.5f, .75f];
+		raw = raw with
+		{
+			Vertices = raw.Vertices.Select(vertex => vertex with
+			{
+				Components =
+				[
+					new(0, "position", 2, "vec3_float", 0, [0, 0, 0], [], []),
+					new(4, "uv", 3, "vec4_float", 0, authored, [], []),
+					new(4, "uv", 1, "vec2_float", 1, [0, 1], [], []),
+				],
+			}).ToArray(),
+		};
+
+		var result = new CanonicalStreamContractCompiler().TryCompile(target, [raw]);
+		Assert.True(result.IsValid);
+		var stream = Assert.Single(result.Streams);
+		var uvs = stream.Components.Where(component => component.Type == 4).ToArray();
+		Assert.Equal(new[] { "vec4_float", "vec2_float" }, uvs.Select(component => component.FormatName));
+
+		var prepared = new CanonicalMeshPreparation().TryPrepare(raw, stream);
+		Assert.True(prepared.IsValid);
+		var bytes = prepared.Mesh!.Vertices[0].Data;
+		Assert.Equal(authored, Enumerable.Range(0, 4).Select(index => BitConverter.ToSingle(bytes, 12 + index * sizeof(float))));
 	}
 
 	[Fact]
