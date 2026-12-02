@@ -19,6 +19,8 @@ public sealed record VpkHostContext(string? GameDataFolder, StoragePaths Paths)
 	/// </summary>
 	public bool LowPollutionMode { get; init; }
 
+	public Action<string>? OnConversionWarning { get; init; }
+
 	/// <summary>
 	/// 这次编译要为哪些飞船 NPC（<see cref="HD2ModCore.Infrastructure.KitInstance.KitNpcRecords"/> 的伪记录 ID）生成专用 unit：
 	/// 只有映射到<b>这个素体</b>的 NPC 才生成；空 = 一个都不生成（编译产物里没有 NPC 资源，没映射就不占地方）。

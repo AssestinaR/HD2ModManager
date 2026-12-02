@@ -23,6 +23,18 @@ public sealed class VpkImportPlannerTests : IDisposable
 {
 	private readonly List<string> temporaryFiles = [];
 
+	[Fact]
+	public void MissingBaseTextures_AreCheckedAgainstTheModelAndItsCompanion()
+	{
+		var modelMaterials = WriteVpk(("face.vmt", "materials/model", Encoding.UTF8.GetBytes(
+			"""VertexLitGeneric { "$basetexture" "Azur Promilia\Cathbelle\skin" }""")));
+		var companion = WriteVpk(("skin.vtf", "materials/azur promilia/cathbelle", new byte[16]));
+		var missing = VpkImportPlanner.FindMissingBaseTextures(SourceMaterialSource.Open([modelMaterials]), ["face"]);
+		Assert.Equal(new MissingBaseTexture("face", "azur promilia/cathbelle/skin.vtf"), Assert.Single(missing));
+		Assert.Empty(VpkImportPlanner.FindMissingBaseTextures(
+			SourceMaterialSource.Open([modelMaterials, companion]), ["face"]));
+	}
+
 	public void Dispose()
 	{
 		foreach (var path in temporaryFiles)

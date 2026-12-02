@@ -352,6 +352,14 @@ public sealed class VpkImportService
 				onStage?.Invoke($"正在打包 {index}/{plan.Groups.Count}：{group.DisplayName}");
 
 				var sources = new[] { group.ModelVpkPath }.Concat(group.Materials).ToArray();
+				if (group.MaterialProblem is { } problem)
+				{
+					LogService.Warn($"{group.DisplayName}：{problem}");
+					items.Add(new VpkImportItem(group.ModelVpkPath, VpkImportOutcome.Failed, null, problem, 0, 0, 0, []));
+					foreach (var material in group.Materials)
+						items.Add(new VpkImportItem(material, VpkImportOutcome.Skipped, null, "所属模型缺少底图。", 0, 0, 0, []));
+					continue;
+				}
 				var directoryName = MakeUniqueDirectoryName(SafeDirectoryName(group.DisplayName), usedDirectoryNames);
 				var target = Path.Combine(source.StagingRoot, "pkg", directoryName);
 				Directory.CreateDirectory(target);
@@ -423,7 +431,8 @@ public sealed class VpkImportService
 		string ModelVpkPath,
 		string DisplayName,
 		string IdNamespaceSource,
-		IReadOnlyList<string> Materials);
+		IReadOnlyList<string> Materials,
+		string? MaterialProblem);
 
 	private sealed record PlanResult(
 		IReadOnlyList<PlannedItem> Items,
@@ -498,7 +507,8 @@ public sealed class VpkImportService
 						modelPath,
 						ReadString(element, "name") ?? Path.GetFileNameWithoutExtension(modelPath),
 						ReadString(element, "idNamespace") ?? Path.GetFileNameWithoutExtension(modelPath),
-						ReadStrings(element, "materials")));
+						ReadStrings(element, "materials"),
+						ReadString(element, "materialProblem")));
 				}
 			}
 
@@ -509,6 +519,7 @@ public sealed class VpkImportService
 			try { File.Delete(listPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
 		}
 	}
+
 
 	/// <summary>把一批路径写成清单文件（每行一个绝对路径），供 CLI 的 <c>--*-list</c> 参数读取。</summary>
 	private static string WritePathList(string directory, string fileName, IEnumerable<string> paths)

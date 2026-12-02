@@ -267,6 +267,13 @@ public static class VpkRebuildService
 			// 以前这一步是"找第一个含 patch 的子目录"，于是**模型 patch 进来了、材质全丢** ——
 			// 表现是"重构完成、游戏里材质没了"，重转多少次都一样（2026-11-07 用户实测）。
 			var fresh = VpkConversionReport.TryParse(conversion.Output);
+			if (fresh is not null)
+			{
+				foreach (var warning in fresh.Warnings)
+					context.OnConversionWarning?.Invoke($"{Path.GetFileName(modDirectory)}：{warning}");
+				if (fresh.HasMissingBaseTextures)
+					return VpkRebuildOutcome.Failed(ExplainConversionFailure(conversion), fresh.Warnings);
+			}
 			var collectedPayload = Path.Combine(stagingRoot, "payload");
 			var collected = VpkPayloadCollector.Collect(
 				convertRoot, collectedPayload, fresh, rawReportJson: conversion.Output, sourceVpkPaths: sources);

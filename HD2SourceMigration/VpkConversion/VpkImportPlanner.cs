@@ -138,7 +138,17 @@ public sealed record VpkModelGroup(
 	string ModelVpkPath,
 	string DisplayName,
 	string IdNamespaceSource,
-	IReadOnlyList<string> MaterialVpkPaths);
+	IReadOnlyList<string> MaterialVpkPaths)
+{
+	public IReadOnlyList<MissingBaseTexture> MissingBaseTextures { get; init; } = [];
+}
+
+public sealed record MissingBaseTexture(string Material, string Texture)
+{
+	public static string Describe(IEnumerable<MissingBaseTexture> missing)
+		=> "模型缺少底图：" + string.Join("、", missing.Select(item => $"{item.Material} → {item.Texture}"))
+			+ "。请将模型和配套贴图 VPK 放入同一个 ZIP，再导入该 ZIP。";
+}
 
 /// <summary>
 /// 决定"这批 VPK 里哪些值得转、哪些跳过、哪些是同一个模型"。
@@ -178,7 +188,7 @@ public static class VpkImportPlanner
 	/// </summary>
 	private const int MinimumVertexDataBytes = 64;
 
-	public static VpkImportPlan Plan(IReadOnlyList<string> vpkPaths)
+	public static VpkImportPlan Plan(IReadOnlyList<string> vpkPaths, IReadOnlyList<string>? extraMaterialSources = null)
 	{
 		ArgumentNullException.ThrowIfNull(vpkPaths);
 		var paths = vpkPaths
@@ -233,7 +243,7 @@ public static class VpkImportPlanner
 			{
 				SkipReason = hasCharacterModel
 					? "它带的材质/贴图没有被任何角色模型引用（多半是给别的角色或道具用的）。"
-					: "这批里没有可转换的角色模型：材质包要跟引用它的模型包一起导入才有意义。",
+					: "这批里没有可转换的角色模型：请将材质包与所属模型 VPK 压成同一个 ZIP，一起导入。",
 			};
 		}
 
@@ -312,9 +322,17 @@ public static class VpkImportPlanner
 			.Select(candidate => candidate.VpkPath)
 			.ToArray();
 
+		var extraSources = extraMaterialSources ?? [];
+		var switches = FindComponentSwitches(extraSources).Select(item => item.VpkPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+		var resolutionExtras = extraSources.Where(path => !switches.Contains(Path.GetFullPath(path))).ToArray();
 		return new VpkImportPlan(candidates)
 		{
-			Groups = filteredGroups,
+			Groups = filteredGroups.Select(group =>
+			{
+				var source = SourceMaterialSource.Open([group.ModelVpkPath, .. group.MaterialVpkPaths, .. resolutionExtras]).ScopedTo(group.ModelVpkPath);
+				var model = candidates.First(candidate => candidate.VpkPath == group.ModelVpkPath);
+				return group with { MissingBaseTextures = FindMissingBaseTextures(source, model.OwnedMaterialNames) };
+			}).ToArray(),
 			UnassignedMaterials = unassigned,
 		};
 	}
@@ -866,6 +884,7 @@ public static class VpkImportPlanner
 
 		var modelFolders = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
 		var providedFolders = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
+		var providedTextures = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 		foreach (var candidate in candidates)
 		{
 			if (candidate.VpkPath.Length == 0) continue;
@@ -873,7 +892,12 @@ public static class VpkImportPlanner
 			{
 				using var archive = VpkArchive.Open(candidate.VpkPath);
 				var folders = ReadProvidedMaterialFolders(archive);
-				if (folders.Count != 0) providedFolders[candidate.VpkPath] = folders;
+				if (folders.Count != 0)
+				{
+					providedFolders[candidate.VpkPath] = folders;
+					providedTextures[candidate.VpkPath] = archive.WithExtension("vtf")
+						.Select(entry => VmtDocument.NormalizePath(entry.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+				}
 				if (candidate.Kind == VpkImportKind.CharacterModel && candidate.IsConvertible)
 					modelFolders[candidate.VpkPath] = ReadModelMaterialFolders(archive);
 			}
@@ -894,14 +918,22 @@ public static class VpkImportPlanner
 		var usableModelPaths = modelCandidates
 			.Select(candidate => candidate.VpkPath)
 			.ToHashSet(StringComparer.OrdinalIgnoreCase);
+		var declaredTextures = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+		foreach (var model in modelCandidates)
+		{
+			var source = SourceMaterialSource.Open([model.VpkPath]);
+			declaredTextures[model.VpkPath] = ReadBaseTextures(source, model.OwnedMaterialNames)
+				.Select(reference => reference.Texture).ToHashSet(StringComparer.OrdinalIgnoreCase);
+		}
 		var matchedModelsByProvider = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 		foreach (var (providerPath, folders) in providedFolders)
 		{
 			if (usableModelPaths.Contains(providerPath)) continue;
+			var textures = providedTextures[providerPath];
 			foreach (var (modelPath, modelFolderSet) in modelFolders)
 			{
 				if (string.Equals(providerPath, modelPath, StringComparison.OrdinalIgnoreCase)) continue;
-				if (!folders.Overlaps(modelFolderSet)) continue;
+				if (!textures.Overlaps(declaredTextures[modelPath]) && !folders.Overlaps(modelFolderSet)) continue;
 				if (!matchedModelsByProvider.TryGetValue(providerPath, out var list))
 					matchedModelsByProvider[providerPath] = list = [];
 				list.Add(modelPath);
@@ -931,6 +963,27 @@ public static class VpkImportPlanner
 		}
 
 		return groups;
+	}
+
+	public static IReadOnlyList<MissingBaseTexture> FindMissingBaseTextures(SourceMaterialSource source, IEnumerable<string> materials)
+		=> ReadBaseTextures(source, materials)
+			.Where(reference => !source.ContainsVtf(reference.Texture)
+				&& MaterialAppearance.TryParseFlatColourName(Path.GetFileNameWithoutExtension(reference.Texture)) is null)
+			.ToArray();
+
+	private static IEnumerable<MissingBaseTexture> ReadBaseTextures(SourceMaterialSource source, IEnumerable<string> materials)
+	{
+		foreach (var stem in materials.Select(MaterialStem).Distinct(StringComparer.OrdinalIgnoreCase))
+		{
+			if (!source.TryReadVmt(stem, out var bytes)) continue;
+			VmtDocument document;
+			try { document = VmtDocument.Parse(bytes, source.CreateIncludeReader()); }
+			catch (InvalidDataException) { continue; }
+
+			if (document.IsEnabled("$no_draw") || SourceMaterialConverter.HasNoRealBaseTexture(document)) continue;
+			var path = VmtDocument.NormalizePath(document.BaseTexture!);
+			yield return new MissingBaseTexture(stem, path.EndsWith(".vtf", StringComparison.OrdinalIgnoreCase) ? path : path + ".vtf");
+		}
 	}
 
 	private static VpkImportCandidate ProbeModel(

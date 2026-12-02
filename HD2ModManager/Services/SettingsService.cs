@@ -685,6 +685,7 @@ namespace HD2ModManager.Services
             {
                 LowPollutionMode = GetEffectiveLowPollutionMode(),
                 ModDisplayName = modDisplayName,
+                OnConversionWarning = LogService.Warn,
                 OnMergeOverflow = (overflowContext, _) => Views.MergeOverflowDialogWindow.PromptAsync(overflowContext),
             };
 
