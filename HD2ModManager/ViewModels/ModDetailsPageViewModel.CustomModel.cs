@@ -203,17 +203,13 @@ public partial class ModDetailsPageViewModel
 			if (sourceNodes.Count == 0)
 				throw new InvalidOperationException("这个 Mod 与它的子级里都没有来源 patch（都不是 legacy 类）。");
 
-			// 候选表覆盖**整条来源链**：主 Mod 与每个 legacy 子级各读一次事实再合并。
-			// 同一个 archive 在不同子级里可能只占一部分部件（如本体在主包、上衣/裙子/鞋在子级），
-			// 必须合并它们的 Parts，不能只留第一份而丢掉子级部件。
-			var rawEntries = new List<EquipmentUnitCatalogEntry>();
+			// 候选表覆盖**整条来源链**：主 Mod 与每个 legacy 子级各读一次事实，合并后再按整条链的独占归属筛选。
+			// 子级选项（如 IAS 的衣服/鞋子/连裤袜）往往只包含多套护甲共用的 unit，单独调 InspectAsync 会因缺少独占 unit 被整块过滤掉。
+			var factsList = new List<ModEquipmentSourceFacts>(sourceNodes.Count);
 			foreach (var node in sourceNodes)
-			{
-				var facts = await ReadFactsAsync(node);
-				rawEntries.AddRange(await converter.InspectAsync(facts));
-			}
+				factsList.Add(await ReadFactsAsync(node));
 
-			var catalog = CustomModelConversionService.MergeCatalogEntries(rawEntries);
+			var catalog = await converter.InspectAsync(factsList);
 
 			bar.SetSources(catalog
 				.OrderBy(entry => entry.DisplayName, StringComparer.CurrentCultureIgnoreCase)
