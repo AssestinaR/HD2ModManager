@@ -136,6 +136,8 @@ public sealed record VpkConversionReport(
 	/// <para>所以守门必须**按 VPK 对 VPK** 比，而不是拿"本 VPK 的数"去比"整批的合计"。</para>
 	/// </summary>
 	public IReadOnlyList<VpkConversionPatchSummary> Patches { get; init; } = [];
+	public IReadOnlyList<string> Warnings { get; init; } = [];
+	public bool HasMissingBaseTextures { get; init; }
 
 	/// <summary>
 	/// 找出与给定来源 VPK 对应的那一条 patch 摘要（按文件名匹配，忽略大小写与目录）。
@@ -243,6 +245,9 @@ public sealed record VpkConversionReport(
 			{
 				ToolStamp = ReadToolStamp(root),
 				Patches = ReadPatchSummaries(root),
+				Warnings = ReadStrings(root, "warnings"),
+				HasMissingBaseTextures = root.TryGetProperty("missingBaseTextures", out var missing)
+					&& missing.ValueKind == JsonValueKind.Array && missing.GetArrayLength() > 0,
 			};
 		}
 		catch (JsonException)

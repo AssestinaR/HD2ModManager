@@ -2479,11 +2479,26 @@ public static class CliApplication
 			// 规划阶段（`--dry-run` 的 `modelGroups`）本来就知道每个 VPK 是什么，这里把那份结论接住。
 			var forcedTypes = ReadTreatAsList(invocation.Options.TreatAsList, seenPaths);
 
+			// `--material-source` 只**扩大解析集合**（比如指到 L4D2 的 addons 目录去找贴图），
+			// 不改变"每个 VPK 各出一个 patch"这件事。
+			var extraPaths = new List<string>();
+			if (!string.IsNullOrWhiteSpace(invocation.Options.MaterialSource))
+			{
+				var entries = invocation.Options.MaterialSource
+					.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+				extraPaths.AddRange(SourceMaterialSource.EnumerateDirectoryVpks(entries.Where(Directory.Exists)));
+				extraPaths.AddRange(entries.Where(File.Exists));
+			}
+
+			// 解析集合也可以来自清单文件：一次导入上百个 VPK 时，路径拼进命令行会超掉
+			// Windows 的 32767 上限（报「文件名或扩展名太长」）。
+			extraPaths.AddRange(ReadPathList(invocation.Options.MaterialSourceList, "--material-source-list"));
+
 			// `--dry-run`：只算"哪些能转、哪些跳过、哪些是同一个模型"。
 			// 管理器必须先知道这件事才能画进度、才能解释"为什么只导入了一部分"。
 			if (invocation.Options.DryRun)
 			{
-				var plan = VpkImportPlanner.Plan(vpkPaths);
+				var plan = VpkImportPlanner.Plan(vpkPaths, extraPaths);
 				Emit(invocation.Options,
 					new
 					{
@@ -2500,27 +2515,13 @@ public static class CliApplication
 							name = group.DisplayName,
 							idNamespace = group.IdNamespaceSource,
 							materials = group.MaterialVpkPaths,
+							materialProblem = group.MissingBaseTextures.Count == 0 ? null : MissingBaseTexture.Describe(group.MissingBaseTextures),
 						}).ToArray(),
 						unassignedMaterials = plan.UnassignedMaterials,
 					},
 					() => FormatVpkImportPlan(plan));
 				return 0;
 			}
-
-			// `--material-source` 只**扩大解析集合**（比如指到 L4D2 的 addons 目录去找贴图），
-			// 不改变"每个 VPK 各出一个 patch"这件事。
-			var extraPaths = new List<string>();
-			if (!string.IsNullOrWhiteSpace(invocation.Options.MaterialSource))
-			{
-				var entries = invocation.Options.MaterialSource
-					.Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-				extraPaths.AddRange(SourceMaterialSource.EnumerateDirectoryVpks(entries.Where(Directory.Exists)));
-				extraPaths.AddRange(entries.Where(File.Exists));
-			}
-
-			// 解析集合也可以来自清单文件：一次导入上百个 VPK 时，路径拼进命令行会超掉
-			// Windows 的 32767 上限（报「文件名或扩展名太长」）。
-			extraPaths.AddRange(ReadPathList(invocation.Options.MaterialSourceList, "--material-source-list"));
 
 			// 组件开关包只用于**识别开关**，不进解析集合（见下）。分主体转换时开关包在别的组里，
 			// 所以调用方用清单把它们单独指过来。
@@ -2578,6 +2579,7 @@ public static class CliApplication
 
 			var results = new List<VpkConversionOutcome>();
 			var failures = new List<object>();
+			var blockedMaterials = new List<(string Vpk, IReadOnlyList<MissingBaseTexture> Missing)>();
 			var exitCode = 0;
 			var queueIndex = 0;
 			foreach (var path in vpkPaths)
@@ -2611,6 +2613,12 @@ public static class CliApplication
 					var produced = outcome.Package.TocPath is not null || outcome.Package.MaterialPackPath is not null;
 					if (!produced || outcome.Package.Diagnostics.Count != 0 || outcome.RegistryError is not null)
 						exitCode = 2;
+				}
+				catch (MissingBaseTexturesException exception)
+				{
+					blockedMaterials.Add((path, exception.Missing));
+					failures.Add(new { vpk = path, error = exception.Message });
+					exitCode = 2;
 				}
 				catch (CliUserException)
 				{
@@ -2817,10 +2825,16 @@ public static class CliApplication
 					materials = outcome.Package.MaterialGap?.FallbackMaterials ?? Array.Empty<string>(),
 				})
 				.Where(item => item.count > 0)
+				.Concat(blockedMaterials.Select(item => new
+				{
+					vpk = item.Vpk, count = item.Missing.Count,
+					materials = (IReadOnlyList<string>)item.Missing.Select(reference => reference.Material).ToArray(),
+				}))
 				.ToArray();
-			var degradedWarnings = results.SelectMany(outcome => outcome.Package.Warnings).ToArray();
+			var degradedWarnings = results.SelectMany(outcome => outcome.Package.Warnings)
+				.Concat(blockedMaterials.Select(item => MissingBaseTexture.Describe(item.Missing))).ToArray();
 			var missingTotal = missingMaterials.Sum(item => item.count);
-			var degradedTotal = degradedMaterials.Sum(item => item.count);
+			var degradedTotal = results.Sum(outcome => outcome.Package.MaterialGap?.FallbackMaterials.Count ?? 0);
 			var partialText = missingTotal == 0 && degradedTotal == 0
 				? string.Empty
 				: Environment.NewLine + Environment.NewLine
@@ -2838,6 +2852,8 @@ public static class CliApplication
 					partial = missingTotal > 0,
 					missingMaterials,
 					degradedMaterials,
+					missingBaseTextures = blockedMaterials.SelectMany(item => item.Missing.Select(reference =>
+						new { vpk = item.Vpk, material = reference.Material, texture = reference.Texture })),
 					warnings = degradedWarnings,
 					output = Path.GetFullPath(outputRoot),
 					queue = vpkPaths,
@@ -3916,6 +3932,12 @@ public static class CliApplication
 	/// 所以它从队列里借。给 <c>null</c> 就不烘 matcap。
 	/// </param>
 	/// <param name="headerTemplate">所有 patch 共用的头部模板；<c>null</c> 时由写入器退回 SDK 布局。</param>
+	private sealed class MissingBaseTexturesException(IReadOnlyList<MissingBaseTexture> missing)
+		: Exception(MissingBaseTexture.Describe(missing))
+	{
+		public IReadOnlyList<MissingBaseTexture> Missing { get; } = missing;
+	}
+
 	private static async ValueTask<VpkConversionOutcome> ConvertVpkAsync(
 		CliInvocation invocation,
 		string vpkPath,
@@ -4055,6 +4077,9 @@ public static class CliApplication
 				"转换需要 --game-data <游戏 data 目录>：外壳 Unit 与 avatar 骨架都从游戏本体读。");
 
 		var inputs = SourceRetargetPipeline.LoadSource(full, modelStem);
+		var missingBaseTextures = VpkImportPlanner.FindMissingBaseTextures(materialSource, inputs.Model.MaterialPaths);
+		if (missingBaseTextures.Count != 0)
+			throw new MissingBaseTexturesException(missingBaseTextures);
 		var avatar = await ResolveAvatarTransformInfoAsync(options, gameData).ConfigureAwait(false);
 		var rig = SourceRetargetPipeline.LoadRigFromTransformInfo(avatar, ResolveBoneHashPath(options, workspace));
 		// 镂空 → 几何（`--cutout-geometry`）。
@@ -4649,6 +4674,8 @@ public static class CliApplication
 		{
 			lines.Add($"  【主体】{group.DisplayName}（命名空间来源：{group.IdNamespaceSource}）");
 			lines.Add($"         材质包 {group.MaterialVpkPaths.Count} 个");
+			if (group.MissingBaseTextures.Count > 0)
+				lines.Add("         " + MissingBaseTexture.Describe(group.MissingBaseTextures));
 		}
 		if (plan.UnassignedMaterials.Count != 0)
 		{
