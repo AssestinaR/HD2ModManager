@@ -27,24 +27,19 @@ public static class KitNonPlayerArmors
 	public const uint DemocracyOfficerArmorId = 124623533u;
 
 	/// <summary>
-	/// 民主官 NPC 的**头**：一个不属于任何护甲记录的 unit（NPC 头部资源，材质共 5 个）。
-	/// <para>
-	/// <b>2026-11-24 探针 v7 实机重新量过</b>（旧记录 <c>7862870bc9822eeb</c> 作废）：
-	/// 旧 id 在整轮全量扫描 + 36 个候选 id 的 <c>units_by_resource(IdString64)</c> 查询里
-	/// **一个实例都没有**，所以按它隐藏从来没有生效过。新值的依据：
-	/// </para>
-	/// <list type="number">
-	/// <item>它坐在民主官的根 <c>15678e360612b805</c> **正坐标上**（dx=dy=dz=0），全船**只有 1 个实例**。</item>
-	/// <item>它属于 <c>kit_instance_hider.HEAD_CANDIDATES</c> 那 31 个 NPC 头部 unit 之一。</item>
-	/// <item>飞船上的 NPC 结构一致：每个都是「84～95 节点的根 + 一个 179 节点的伴生 unit」，
-	/// 女舰长 / 维修技术员 / SEAF / 守岸人那几套的 179 节点伴生 unit 全在这个候选表里。</item>
-	/// </list>
-	/// <para>
-	/// 仍是"一个资源 id"，所以按实例隐藏（<c>UV.set_unit_visibility</c>）而不是换材质 ——
-	/// 换材质是全局的，会把所有用这套 NPC 头的角色一起改掉。
-	/// </para>
+	/// 民主官 NPC 在 2026-11-24 实测中使用的头部 unit，用于补齐权威表的 slot0。
+	/// 当时它与民主官的根 <c>15678e360612b805</c> 同坐标，全船只有一个实例。
 	/// </summary>
 	public const ulong DemocracyOfficerHeadUnitId = 0x387f271c7f49614fUL;
+
+	/// <summary>
+	/// 民主官 NPC 在 2026-11-16 和 2026-12-07 两次实测中使用的脸部 unit。
+	/// 12 月 7 日的 <c>officer_near</c> 确认它与 NPC 的根和已替换的承载件同坐标。
+	/// </summary>
+	private const ulong DemocracyOfficerFaceUnitId = 0x7862870bc9822eebUL;
+
+	/// <summary>NPC 资源表中标为 <c>Democracy Officer Head 1</c> 的原版头部变体。</summary>
+	private const ulong DemocracyOfficerAlternateHeadUnitId = 0x7deb6faab1224bf7UL;
 
 	/// <summary>
 	/// 民主官的根 unit（2026-11-24 v7 实测）：<c>anim=true</c>、84 个场景节点、全船唯一，
@@ -61,11 +56,12 @@ public static class KitNonPlayerArmors
 	public const ulong DemocracyOfficerShoulderUnitId = 0x82595b5d94c57343UL;
 
 	/// <summary>
-	/// 这条护甲记录穿在身上时、除自身部件外还要一并按实例隐藏的 unit（目前只有民主官的头）。
+	/// 这条护甲记录穿在身上时、除自身部件外还要一并按实例隐藏的 unit。
 	/// <b>只在模型的头真的会显示时才用它</b>（头身合并生效）：否则民主官会没有头。
 	/// </summary>
 	public static IReadOnlyList<ulong> ExtraHideUnits(uint itemId)
-		=> itemId == DemocracyOfficerArmorId ? [DemocracyOfficerHeadUnitId]
+		=> itemId == DemocracyOfficerArmorId
+			? [DemocracyOfficerHeadUnitId, DemocracyOfficerFaceUnitId, DemocracyOfficerAlternateHeadUnitId]
 			: KitNpcRecords.TryGet(itemId, out var npc) ? npc.ExtraHideUnits
 			: [];
 

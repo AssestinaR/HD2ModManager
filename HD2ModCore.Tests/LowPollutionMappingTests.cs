@@ -1401,8 +1401,11 @@ public sealed class LowPollutionMappingTests
 		Assert.Contains(joint[KitNonPlayerArmors.DemocracyOfficerArmorId].Notes, note => note.Contains("头身合并", StringComparison.Ordinal));
 	}
 
-	[Fact]
-	public void PlanArmorGroup_DemocracyOfficerHidesItsFaceOnlyWhenTheHeadIsMergedIntoTheBody()
+	[Theory]
+	[InlineData("7deb6faab1224bf7")]
+	[InlineData("387f271c7f49614f")]
+	[InlineData("7862870bc9822eeb")]
+	public void PlanArmorGroup_DemocracyOfficerHidesItsFaceOnlyWhenTheHeadIsMergedIntoTheBody(string head)
 	{
 		// 头身合并（2 槽）：头已并进身体，模型的头会显示，所以民主官的脸要一并隐藏；玩家的 FS-05 不受影响。
 		var kits = new List<GameDataAuthorityKit>
@@ -1414,13 +1417,19 @@ public sealed class LowPollutionMappingTests
 		var merged = LowPollutionMappingPlanner.PlanArmorGroup(
 			index, Layout(headMerge: true), [1490803405u, KitNonPlayerArmors.DemocracyOfficerArmorId], "m1");
 
-		var head = Hex(KitNonPlayerArmors.DemocracyOfficerHeadUnitId);
-		Assert.Equal(LowPollutionMappingStatus.Mapped, merged[KitNonPlayerArmors.DemocracyOfficerArmorId].Status);
-		Assert.Contains(head, merged[KitNonPlayerArmors.DemocracyOfficerArmorId].Hide);
+		var officer = merged[KitNonPlayerArmors.DemocracyOfficerArmorId];
+		Assert.Equal(LowPollutionMappingStatus.Mapped, officer.Status);
+		var rules = LowPollutionHiderRules.Build(merged.Values);
+		var replacementRule = Assert.Single(rules, rule => rule.Name == "lp-124623533-u");
+		Assert.Contains(head, replacementRule.Hide);
 		Assert.DoesNotContain(head, merged[1490803405u].Hide);
 		// 披风（slot 1）：民主官是 NPC，原版披风也要藏；玩家的 FS-05 的披风留给玩家自己选，不藏。
-		Assert.Contains(Hex(0xca9e), merged[KitNonPlayerArmors.DemocracyOfficerArmorId].Hide);
+		Assert.Contains(Hex(0xca9e), officer.Hide);
 		Assert.DoesNotContain(Hex(0xca9e), merged[1490803405u].Hide);
+
+		var separate = LowPollutionMappingPlanner.PlanArmorGroup(
+			index, Layout(headMerge: false), [1490803405u, KitNonPlayerArmors.DemocracyOfficerArmorId], "m1");
+		Assert.DoesNotContain(head, separate[KitNonPlayerArmors.DemocracyOfficerArmorId].Hide);
 	}
 
 	[Fact]
