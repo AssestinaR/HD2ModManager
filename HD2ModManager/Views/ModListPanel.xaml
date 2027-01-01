@@ -13,6 +13,7 @@
         <local:ImagePlaceholderConverter x:Key="ImagePlaceholder"/>
         <lists:RowActionListConverter x:Key="RowActionList"/>
         <local:ModListRowToneBrushConverter x:Key="RowToneBrush"/>
+        <local:FirstLineTextConverter x:Key="RowNoteText"/>
         <DropShadowEffect x:Key="RowActionPillShadow" BlurRadius="8" ShadowDepth="2" Opacity="0.16" Color="#243042"/>
         <Style x:Key="ModListHeaderTitle" TargetType="TextBlock" BasedOn="{StaticResource AppCardTitle}">
             <Setter Property="Cursor" Value="Arrow"/>
@@ -232,7 +233,9 @@
                                                        TextWrapping="NoWrap"
                                                        TextTrimming="CharacterEllipsis"
                                                        Visibility="{Binding RowPresentation.HasMapping, Converter={StaticResource BoolToVis}}"/>
-                                            <TextBlock Text="{Binding RowPresentation.Note}"
+                                            <!-- 行内只放单行：备注可能含换行（多段说明），换行会把整格文字撑高、把标题顶出行外，
+                                                 所以这里取第一段；完整备注在行提示与右侧详情里看。 -->
+                                            <TextBlock Text="{Binding RowPresentation.Note, Converter={StaticResource RowNoteText}}"
                                                        Foreground="{StaticResource TextSecondary}"
                                                        FontSize="12"
                                                        MinWidth="0"
